@@ -103,8 +103,8 @@ Do not publish the API key, add it to GitHub, or include it in shell command his
 ### Stop, restart, and delete
 
 ```bash
-./scripts/stop-azure.sh       # deactivate the app revision
-./scripts/start-azure.sh      # reactivate the latest revision (still scales 0-1)
+./scripts/stop-azure.sh       # stop the Container App
+./scripts/start-azure.sh      # start it again (still scales 0-1)
 ./scripts/cleanup-azure.sh    # delete this app; delete medical-env only if this project created it
 ```
 
