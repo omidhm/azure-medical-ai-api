@@ -57,13 +57,18 @@ if [[ -z "$environment" ]]; then
     --tags project=azure-medical-ai-api
 else
   environment_location="$(python3 -c 'import json,sys; print(json.load(sys.stdin).get("location",""))' <<<"$environment")"
-  [[ "${environment_location,,}" == "$LOCATION" ]] || {
+  environment_location="$(printf '%s' "$environment_location" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
+  [[ "$environment_location" == "$LOCATION" ]] || {
     echo "Existing environment is in '$environment_location', not '$LOCATION'; refusing to modify it." >&2
     exit 1
   }
-  log_destination="$(python3 -c 'import json,sys; print(json.load(sys.stdin).get("properties",{}).get("appLogsConfiguration",{}).get("destination",""))' <<<"$environment")"
-  [[ "$log_destination" == "none" ]] || {
-    echo "Existing environment logging is '$log_destination', not disabled; refusing to alter a shared environment." >&2
+  logging_disabled="$(python3 -c '
+import json,sys
+config=json.load(sys.stdin).get("properties",{}).get("appLogsConfiguration",{}) or {}
+print(config.get("destination") in (None,"none") and not config.get("logAnalyticsConfiguration") and not config.get("azureMonitorConfiguration"))
+' <<<"$environment")"
+  [[ "$logging_disabled" == "True" ]] || {
+    echo "Existing environment has a log storage destination; refusing to alter a shared environment." >&2
     exit 1
   }
   non_consumption_profiles="$(python3 -c '
@@ -169,7 +174,8 @@ python3 -c '
 import json,sys
 env=json.load(sys.stdin)
 props=env.get("properties",{})
-if props.get("appLogsConfiguration",{}).get("destination") != "none":
+logs=props.get("appLogsConfiguration",{}) or {}
+if logs.get("destination") not in (None,"none") or logs.get("logAnalyticsConfiguration") or logs.get("azureMonitorConfiguration"):
     raise SystemExit("Verification failed: environment logging is not disabled.")
 profiles=props.get("workloadProfiles",[]) or []
 if any(p.get("workloadProfileType") != "Consumption" for p in profiles):

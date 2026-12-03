@@ -74,7 +74,15 @@ unset API_KEY
 
 The allowlist covers one IPv4 address. If your ISP changes it, run the deployment script again from the new network. To verify an outside network is denied, dispatch the **Verify network restriction** GitHub Actions workflow and supply the HTTPS endpoint; GitHub-hosted runners should receive HTTP 403.
 
-After deployment, the verified hostname and actual ingress/configuration are recorded in the deployment notes in this README. Do not publish the API key, add it to GitHub, or include it in shell command history.
+Do not publish the API key, add it to GitHub, or include it in shell command history.
+
+### Current deployment (verified)
+
+- HTTPS endpoint: `https://medical-ai-api.wonderfulrock-f7997bdf.northcentralus.azurecontainerapps.io` (inference is not open to the public internet).
+- Resource group: `medical-ai` (East US); Container Apps environment: `medical-env` (North Central US, Consumption-only); app: `medical-ai-api`.
+- App resources: 0.5 vCPU, 1 GiB RAM, minimum 0 / maximum 1 replica. HTTPS external ingress requires the deployment client's single IPv4 `/32`; the address is intentionally not published. Insecure HTTP is disabled.
+- Logging: environment log destination is unset/disabled, with no Log Analytics workspace or log analytics configuration.
+- Verification: live synthetic image inference returned `bright`; missing API key returned HTTP 401; five requests returned HTTP 200 and the sixth in the minute returned HTTP 429; a GitHub-hosted runner outside the allowlist received HTTP 403. The local suite also tests the 50/day limiter and >5 MiB rejection. The model remains a demonstration, not a medical classifier.
 
 ### Cost and spending protection
 
