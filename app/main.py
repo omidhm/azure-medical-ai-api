@@ -1,5 +1,8 @@
 import os
 import secrets
+import time
+from collections import deque
+from threading import Lock
 import io
 import json
 from pathlib import Path
@@ -19,6 +22,8 @@ async def lifespan(app):
     app.state.api_key = os.environ.get('API_KEY', '')
     if len(app.state.api_key) < 32:
         raise RuntimeError('API_KEY must contain at least 32 characters')
+    app.state.requests = deque()
+    app.state.lock = Lock()
     path = os.getenv("MODEL_PATH")
     app.state.model = torch.jit.load(path, map_location="cpu").eval() if path else DemoModel().eval()
     app.state.labels = json.loads(os.environ["MODEL_LABELS"]) if path else ["dark", "bright"]
@@ -34,6 +39,14 @@ def health():
 def authorize(x_api_key: str = Header(default="")):
     if not secrets.compare_digest(x_api_key.encode(), app.state.api_key.encode()):
         raise HTTPException(401, "Unauthorized")
+    now = time.monotonic()
+    with app.state.lock:
+        q = app.state.requests
+        while q and now - q[0] >= 86400:
+            q.popleft()
+        if len(q) >= 50 or sum(now - t < 60 for t in q) >= 5:
+            raise HTTPException(429, "Request limit reached")
+        q.append(now)
 
 @app.post("/predict", dependencies=[Depends(authorize)])
 def predict(file: UploadFile = File(...)):
