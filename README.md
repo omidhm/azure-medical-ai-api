@@ -7,7 +7,7 @@ A portfolio demonstration of PyTorch image inference with FastAPI, Docker, GitHu
 ```text
 GitHub push
   -> GitHub Actions: tests + Docker build + publish image to GHCR
-  -> Azure Container Apps Consumption environment (East US; scale 0-1)
+  -> Azure Container Apps Consumption environment (North Central US; scale 0-1)
      -> HTTPS ingress, allowlisted IPv4 /32, API-key-protected inference
      -> image validation (5 MiB limit) -> CPU PyTorch demo inference -> JSON
 ```
@@ -44,7 +44,7 @@ Expected output identifies `bright`; confidence is an uncalibrated softmax score
 
 ## Azure deployment
 
-Prerequisites: Azure CLI with the `containerapp` extension, GitHub CLI authenticated with repository write access, Python 3.11, and OpenSSL. The scripts target the existing `Azure for Students` subscription, resource group `medical-ai`, and East US. They do not create a resource group or a budget.
+Prerequisites: Azure CLI with the `containerapp` extension, GitHub CLI authenticated with repository write access, Python 3.11, and OpenSSL. The scripts target the existing `Azure for Students` subscription and resource group `medical-ai` (located in East US); Container Apps resources use North Central US because the subscription's region policy blocks East US. They do not create a resource group or a budget.
 
 1. Authenticate and explicitly select the student subscription:
 
@@ -62,7 +62,7 @@ Prerequisites: Azure CLI with the `containerapp` extension, GitHub CLI authentic
    ./scripts/deploy-azure.sh
    ```
 
-The deployment script verifies the subscription, existing resource group and budget, reuses `medical-env` if it is in East US and Consumption-only, and creates it with `--logs-destination none` if absent. It does not create a Log Analytics workspace. For a new environment, the Consumption plan is the default (no dedicated workload profiles). It creates/reuses `medical-ai-api` with 0.5 vCPU, 1 GiB RAM, minimum 0 and maximum 1 replica. Ingress is internal while the allow rule for the deployment client's IPv4 `/32` is installed, and only then switched to external HTTPS with insecure HTTP disabled.
+The deployment script verifies the subscription, existing resource group and budget, reuses `medical-env` if it is in North Central US and Consumption-only, and creates it with `--logs-destination none` if absent. It does not create a Log Analytics workspace. For a new environment, the Consumption plan is the default (no dedicated workload profiles). It creates/reuses `medical-ai-api` with 0.5 vCPU, 1 GiB RAM, minimum 0 and maximum 1 replica. Ingress is internal while the allow rule for the deployment client's IPv4 `/32` is installed, and only then switched to external HTTPS with insecure HTTP disabled.
 
 The random 256-bit API key is created locally at `~/.config/medical-ai/api-key` with owner-only permissions and uploaded only as the Container Apps secret `api-key`. The script never prints the key. To use it locally in a shell without displaying it:
 
@@ -79,7 +79,7 @@ After deployment, the verified hostname and actual ingress/configuration are rec
 ### Cost and spending protection
 
 - The environment and app use Container Apps **Consumption** only, with scale to zero. Azure's published Consumption grant includes 180,000 vCPU-seconds, 360,000 GiB-seconds, and 2 million requests per subscription per month. No compute usage charge applies while replicas are at zero. Actual charges depend on the subscription's remaining shared grant, active inference time, current East US prices, and any network egress.
-- Current East US retail rates are $0.000024 per active vCPU-second and $0.000003 per active GiB-second; requests are $0.40 per million after the 2-million monthly grant. At 0.5 vCPU and 1 GiB:
+- Current North Central US retail rates are $0.000024 per active vCPU-second and $0.000003 per active GiB-second; requests are $0.40 per million after the 2-million monthly grant. At 0.5 vCPU and 1 GiB:
 
   | Scenario (30-day month) | CPU | Memory | Requests | Estimated total |
   | --- | ---: | ---: | ---: | ---: |

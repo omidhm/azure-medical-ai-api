@@ -2,7 +2,7 @@
 set -euo pipefail
 
 RESOURCE_GROUP="medical-ai"
-LOCATION="eastus"
+LOCATION="northcentralus"
 ENVIRONMENT="medical-env"
 APP_NAME="medical-ai-api"
 SUBSCRIPTION_NAME="Azure for Students"
