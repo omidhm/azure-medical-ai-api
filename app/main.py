@@ -1,0 +1,49 @@
+import os
+import io
+import json
+from pathlib import Path
+from contextlib import asynccontextmanager
+import numpy as np
+import torch
+from PIL import Image, UnidentifiedImageError
+from fastapi import FastAPI, UploadFile, File, HTTPException
+
+class DemoModel(torch.nn.Module):
+    def forward(self, x):
+        score = x.mean(dim=(1, 2, 3))
+        return torch.stack((1-score, score), dim=1) * 5
+
+@asynccontextmanager
+async def lifespan(app):
+    path = os.getenv("MODEL_PATH")
+    app.state.model = torch.jit.load(path, map_location="cpu").eval() if path else DemoModel().eval()
+    app.state.labels = json.loads(os.environ["MODEL_LABELS"]) if path else ["dark", "bright"]
+    app.state.demo = not bool(path)
+    yield
+
+app = FastAPI(title="Image inference API", lifespan=lifespan)
+
+@app.get("/health")
+def health():
+    return {"status": "ok", "demo": app.state.demo}
+
+@app.post("/predict")
+def predict(file: UploadFile = File(...)):
+    raw = file.file.read(5 * 1024 * 1024 + 1)
+    if len(raw) > 5 * 1024 * 1024:
+        raise HTTPException(413, "Image exceeds 5 MiB")
+    try:
+        with Image.open(io.BytesIO(raw)) as image:
+            if image.width * image.height > 16000000:
+                raise HTTPException(413, "Image dimensions too large")
+            image = image.convert("RGB").resize((224, 224))
+            x = torch.from_numpy(np.array(image, dtype=np.float32)/255).permute(2,0,1).unsqueeze(0)
+    except (UnidentifiedImageError, OSError, Image.DecompressionBombError):
+        raise HTTPException(400, "Invalid image")
+    with torch.inference_mode():
+        logits = app.state.model(x)
+        if logits.shape != (1, len(app.state.labels)):
+            raise HTTPException(500, "Model output does not match labels")
+        p = logits.softmax(dim=1)[0]
+        index = int(p.argmax())
+    return {"class": app.state.labels[index], "confidence": float(p[index]), "demo": app.state.demo}
