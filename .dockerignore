@@ -1,0 +1,7 @@
+.git
+.venv
+.env
+*.pt
+*.pth
+*.ckpt
+__pycache__
