@@ -28,3 +28,10 @@ def test_invalid():
 def test_unauthorized():
     with TestClient(app) as client:
         assert client.post("/predict", files={"file":("test.png",image_bytes("white"),"image/png")}).status_code == 401
+
+
+def test_rate_limit():
+    with TestClient(app, headers={'X-API-Key': os.environ['API_KEY']}) as client:
+        for _ in range(5):
+            assert client.post("/predict", files={"file":("test.png",image_bytes("white"),"image/png")}).status_code == 200
+        assert client.post("/predict", files={"file":("test.png",image_bytes("white"),"image/png")}).status_code == 429
