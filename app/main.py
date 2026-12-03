@@ -1,4 +1,5 @@
 import os
+import secrets
 import io
 import json
 from pathlib import Path
@@ -6,7 +7,7 @@ from contextlib import asynccontextmanager
 import numpy as np
 import torch
 from PIL import Image, UnidentifiedImageError
-from fastapi import FastAPI, UploadFile, File, HTTPException
+from fastapi import FastAPI, UploadFile, File, HTTPException, Header, Depends
 
 class DemoModel(torch.nn.Module):
     def forward(self, x):
@@ -15,6 +16,9 @@ class DemoModel(torch.nn.Module):
 
 @asynccontextmanager
 async def lifespan(app):
+    app.state.api_key = os.environ.get('API_KEY', '')
+    if len(app.state.api_key) < 32:
+        raise RuntimeError('API_KEY must contain at least 32 characters')
     path = os.getenv("MODEL_PATH")
     app.state.model = torch.jit.load(path, map_location="cpu").eval() if path else DemoModel().eval()
     app.state.labels = json.loads(os.environ["MODEL_LABELS"]) if path else ["dark", "bright"]
@@ -27,7 +31,11 @@ app = FastAPI(title="Image inference API", lifespan=lifespan)
 def health():
     return {"status": "ok", "demo": app.state.demo}
 
-@app.post("/predict")
+def authorize(x_api_key: str = Header(default="")):
+    if not secrets.compare_digest(x_api_key.encode(), app.state.api_key.encode()):
+        raise HTTPException(401, "Unauthorized")
+
+@app.post("/predict", dependencies=[Depends(authorize)])
 def predict(file: UploadFile = File(...)):
     raw = file.file.read(5 * 1024 * 1024 + 1)
     if len(raw) > 5 * 1024 * 1024:
