@@ -1,0 +1,24 @@
+name: Verify network restriction
+on:
+  workflow_dispatch:
+    inputs:
+      endpoint:
+        description: HTTPS Container App URL (without a trailing slash)
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  verify-denied:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Confirm GitHub-hosted runner is not allowlisted
+        env:
+          ENDPOINT: ${{ inputs.endpoint }}
+        run: |
+          status="$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' --max-time 20 "$ENDPOINT/health")"
+          if [ "$status" != "403" ]; then
+            echo "Expected network restriction to return HTTP 403; received $status."
+            exit 1
+          fi
+          echo "Non-allowlisted request correctly denied with HTTP 403."
