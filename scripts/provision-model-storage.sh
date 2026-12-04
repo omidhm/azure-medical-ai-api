@@ -89,11 +89,6 @@ PY
 )"
 
 if [[ -z "$account_id" ]]; then
-  availability="$(az storage account check-name --name "$STORAGE_ACCOUNT" --query nameAvailable -o tsv)"
-  [[ "$availability" == "true" ]] || {
-    echo "Storage account name is unavailable; set STORAGE_ACCOUNT to an available name." >&2
-    exit 1
-  }
   az storage account create \
     --name "$STORAGE_ACCOUNT" \
     --resource-group "$RESOURCE_GROUP" \
