@@ -14,6 +14,9 @@ jobs:
       - run: pip install torch==2.7.0 --index-url https://download.pytorch.org/whl/cpu
       - run: pip install -r requirements-dev.txt
       - run: python -m pytest -q
+      - name: Reject private model and credential files
+        run: |
+          test -z "$(find . -type f \( -name '*.pth' -o -name '*.pt' -o -name '*.ckpt' -o -name '*.onnx' -o -name '*.key' -o -name '.env' \) -not -path './.git/*' -print)"
       - run: docker build -t image-api .
       - name: Log in to GitHub Container Registry
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'

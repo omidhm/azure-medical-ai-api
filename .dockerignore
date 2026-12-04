@@ -5,4 +5,10 @@
 *.pth
 *.ckpt
 *.key
+*.onnx
+*.safetensors
+private_models/
+private_config/
+verification_results/
+logs/
 __pycache__

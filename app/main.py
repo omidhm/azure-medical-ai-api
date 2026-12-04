@@ -1,70 +1,181 @@
+import io
+import json
 import os
 import secrets
 import time
 from collections import deque
-from threading import Lock
-import io
-import json
-from pathlib import Path
 from contextlib import asynccontextmanager
-import numpy as np
-import torch
-from PIL import Image, UnidentifiedImageError
-from fastapi import FastAPI, UploadFile, File, HTTPException, Header, Depends
+from pathlib import Path
+from threading import Lock
 
-class DemoModel(torch.nn.Module):
+import torch
+import torch.nn as nn
+from PIL import Image, UnidentifiedImageError
+from fastapi import Depends, FastAPI, File, Header, HTTPException, UploadFile
+from fastapi.responses import HTMLResponse
+from torchvision import models
+from torchvision.transforms import functional as TF
+
+
+MAX_IMAGE_BYTES = 5 * 1024 * 1024
+MAX_IMAGE_PIXELS = 16_000_000
+
+
+class DemoModel(nn.Module):
     def forward(self, x):
         score = x.mean(dim=(1, 2, 3))
-        return torch.stack((1-score, score), dim=1) * 5
+        logits = torch.stack([
+            1.0 - score,
+            0.8 - 0.4 * score,
+            0.6 - 0.1 * score,
+            0.4 + 0.1 * score,
+            0.2 + 0.8 * score,
+        ], dim=1)
+        return logits
+
+
+def parse_labels():
+    raw = os.getenv("MODEL_LABELS", '["1","2","3","4","5"]')
+    try:
+        labels = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise RuntimeError("MODEL_LABELS must be a valid JSON array") from exc
+    if not isinstance(labels, list) or not labels or not all(isinstance(x, str) and x for x in labels):
+        raise RuntimeError("MODEL_LABELS must contain at least one non-empty string")
+    if len(set(labels)) != len(labels):
+        raise RuntimeError("MODEL_LABELS must not contain duplicate class names")
+    return labels
+
+
+def load_trained_model(path, labels):
+    model_path = Path(path)
+    if not model_path.is_file():
+        raise RuntimeError(f"Trained model file not found: {model_path}")
+    try:
+        if model_path.suffix.lower() in {".pt", ".jit"}:
+            model = torch.jit.load(str(model_path), map_location="cpu")
+        else:
+            model = models.resnet18(weights=None)
+            model.fc = nn.Linear(model.fc.in_features, len(labels))
+            state = torch.load(str(model_path), map_location="cpu", weights_only=True)
+            if isinstance(state, dict) and "state_dict" in state:
+                state = state["state_dict"]
+            model.load_state_dict(state, strict=True)
+    except Exception as exc:
+        raise RuntimeError(f"Failed to load trained model {model_path.name}: {exc}") from exc
+    model.eval()
+    return model
+
 
 @asynccontextmanager
 async def lifespan(app):
-    app.state.api_key = os.environ.get('API_KEY', '')
+    app.state.api_key = os.environ.get("API_KEY", "")
     if len(app.state.api_key) < 32:
-        raise RuntimeError('API_KEY must contain at least 32 characters')
+        raise RuntimeError("API_KEY must contain at least 32 characters")
     app.state.requests = deque()
     app.state.lock = Lock()
-    path = os.getenv("MODEL_PATH")
-    app.state.model = torch.jit.load(path, map_location="cpu").eval() if path else DemoModel().eval()
-    app.state.labels = json.loads(os.environ["MODEL_LABELS"]) if path else ["dark", "bright"]
-    app.state.demo = not bool(path)
+    app.state.labels = parse_labels()
+    model_path = os.getenv("MODEL_PATH", "").strip()
+    mode = os.getenv("MODEL_MODE", "demo").strip().lower()
+    if mode not in {"demo", "trained"}:
+        raise RuntimeError("MODEL_MODE must be 'demo' or 'trained'")
+    if mode == "trained":
+        if not model_path:
+            raise RuntimeError("MODEL_MODE=trained requires MODEL_PATH")
+        app.state.model = load_trained_model(model_path, app.state.labels)
+        app.state.demo = False
+    else:
+        if model_path:
+            raise RuntimeError("MODEL_MODE=demo cannot use MODEL_PATH")
+        app.state.model = DemoModel().eval()
+        app.state.demo = True
+    app.state.model_name = os.getenv("MODEL_NAME", "ResNet-18")
+    app.state.model_version = os.getenv("MODEL_VERSION", "demonstration" if app.state.demo else "fold_1")
     yield
 
-app = FastAPI(title="Image inference API", lifespan=lifespan)
+
+app = FastAPI(title="Medical AI - Skeletal Maturation Classification", lifespan=lifespan)
+
+
+@app.get("/", response_class=HTMLResponse)
+def index():
+    html_path = os.path.join(os.path.dirname(__file__), "index.html")
+    with open(html_path, "r", encoding="utf-8") as handle:
+        return HTMLResponse(handle.read())
+
 
 @app.get("/health")
 def health():
-    return {"status": "ok", "demo": app.state.demo}
+    return {"status": "ok", "model_ready": hasattr(app.state, "model"), "demo": app.state.demo}
+
+
+@app.get("/model-info")
+def model_info():
+    return {
+        "model_name": app.state.model_name,
+        "model_version": app.state.model_version,
+        "task": "Spheno-occipital synchondrosis (SOS) skeletal maturation classification",
+        "class_labels": app.state.labels,
+        "input": {"width": 224, "height": 224, "channels": 3},
+        "preprocessing": "RGB; resize to 224x224; convert to tensor [0,1]; no normalization",
+        "demo": app.state.demo,
+        "research_use_only": True,
+    }
+
 
 def authorize(x_api_key: str = Header(default="")):
-    if not secrets.compare_digest(x_api_key.encode(), app.state.api_key.encode()):
+    if not secrets.compare_digest(x_api_key, app.state.api_key):
         raise HTTPException(401, "Unauthorized")
     now = time.monotonic()
     with app.state.lock:
-        q = app.state.requests
-        while q and now - q[0] >= 86400:
-            q.popleft()
-        if len(q) >= 50 or sum(now - t < 60 for t in q) >= 5:
-            raise HTTPException(429, "Request limit reached")
-        q.append(now)
+        minute_requests = [timestamp for timestamp in app.state.requests if now - timestamp < 60]
+        day_requests = [timestamp for timestamp in app.state.requests if now - timestamp < 86400]
+        app.state.requests = deque(day_requests)
+        if len(minute_requests) >= 5:
+            raise HTTPException(429, "Minute request limit reached")
+        if len(day_requests) >= 50:
+            raise HTTPException(429, "Daily request limit reached")
+        app.state.requests.append(now)
+
 
 @app.post("/predict", dependencies=[Depends(authorize)])
 def predict(file: UploadFile = File(...)):
-    raw = file.file.read(5 * 1024 * 1024 + 1)
-    if len(raw) > 5 * 1024 * 1024:
+    if file.content_type not in {"image/png", "image/jpeg", "image/jpg"}:
+        raise HTTPException(415, "Only PNG, JPG, and JPEG images are supported")
+    raw = file.file.read(MAX_IMAGE_BYTES + 1)
+    if len(raw) > MAX_IMAGE_BYTES:
         raise HTTPException(413, "Image exceeds 5 MiB")
     try:
         with Image.open(io.BytesIO(raw)) as image:
-            if image.width * image.height > 16000000:
+            image.verify()
+        with Image.open(io.BytesIO(raw)) as image:
+            if image.width * image.height > MAX_IMAGE_PIXELS:
                 raise HTTPException(413, "Image dimensions too large")
-            image = image.convert("RGB").resize((224, 224))
-            x = torch.from_numpy(np.array(image, dtype=np.float32)/255).permute(2,0,1).unsqueeze(0)
+            image = image.convert("RGB").resize((224, 224), Image.Resampling.BILINEAR)
+            tensor = TF.to_tensor(image).unsqueeze(0)
     except (UnidentifiedImageError, OSError, Image.DecompressionBombError):
         raise HTTPException(400, "Invalid image")
+    started = time.perf_counter()
     with torch.inference_mode():
-        logits = app.state.model(x)
-        if logits.shape != (1, len(app.state.labels)):
-            raise HTTPException(500, "Model output does not match labels")
-        p = logits.softmax(dim=1)[0]
-        index = int(p.argmax())
-    return {"class": app.state.labels[index], "confidence": float(p[index]), "demo": app.state.demo}
+        logits = app.state.model(tensor)
+        if not isinstance(logits, torch.Tensor):
+            raise HTTPException(500, "Model did not return a tensor")
+        if logits.ndim != 2 or tuple(logits.shape) != (1, len(app.state.labels)):
+            raise HTTPException(500, "Model output shape does not match class labels")
+        probabilities = torch.softmax(logits, dim=1)[0].detach().cpu()
+    elapsed_ms = (time.perf_counter() - started) * 1000
+    if not torch.isfinite(probabilities).all():
+        raise HTTPException(500, "Model returned non-finite probabilities")
+    probabilities = probabilities.tolist()
+    if abs(sum(probabilities) - 1.0) > 1e-4:
+        raise HTTPException(500, "Model probabilities do not sum to one")
+    index = max(range(len(probabilities)), key=probabilities.__getitem__)
+    return {
+        "predicted_class": app.state.labels[index],
+        "confidence": float(probabilities[index]),
+        "probabilities": {label: float(probability) for label, probability in zip(app.state.labels, probabilities)},
+        "inference_time_ms": float(elapsed_ms),
+        "model_name": app.state.model_name,
+        "model_version": app.state.model_version,
+        "demo": app.state.demo,
+    }

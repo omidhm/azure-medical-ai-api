@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Medical AI — Skeletal Maturation Classification</title>
+  <style>
+    :root{--navy:#102a43;--blue:#1769aa;--cyan:#37a7a7;--paper:#f4f7fb;--line:#dbe5ef}
+    *{box-sizing:border-box}body{margin:0;font-family:Inter,Segoe UI,sans-serif;background:linear-gradient(135deg,#eef5fb,#f8fbfd);color:var(--navy)}
+    header{padding:28px 24px 18px;text-align:center}.badge{display:inline-block;padding:6px 10px;border-radius:999px;background:#dff3f1;color:#16706e;font-weight:700;font-size:12px}
+    h1{margin:12px 0 8px;font-size:clamp(24px,4vw,38px)}header p{max-width:680px;margin:auto;color:#526777}
+    main{max-width:1100px;margin:0 auto;padding:20px;display:grid;grid-template-columns:minmax(280px,1fr) minmax(300px,1fr);gap:20px}.card{background:white;border:1px solid var(--line);border-radius:18px;padding:20px;box-shadow:0 12px 35px rgba(16,42,67,.08)}
+    .drop{border:2px dashed #92aec4;border-radius:14px;min-height:260px;display:flex;align-items:center;justify-content:center;text-align:center;cursor:pointer;background:#fafcff;padding:16px}.drop.drag{background:#edf8f7;border-color:var(--cyan)}#preview{display:none;width:100%;max-height:300px;object-fit:contain;border-radius:10px}
+    .actions{display:flex;gap:10px;margin-top:14px}button{border:0;border-radius:9px;padding:12px 16px;font-weight:700;cursor:pointer}button.primary{background:var(--blue);color:white}button.secondary{background:#e8eef4;color:var(--navy)}button:disabled{opacity:.55;cursor:not-allowed}
+    .meta{display:flex;justify-content:space-between;color:#647789;font-size:13px;margin:8px 0 16px}#result{display:none}.prediction{font-size:27px;font-weight:800;color:var(--blue)}.prob-row{margin:12px 0}.prob-head{display:flex;justify-content:space-between;font-size:14px;margin-bottom:5px}.bar{height:10px;background:#edf2f7;border-radius:999px;overflow:hidden}.fill{height:100%;background:linear-gradient(90deg,var(--cyan),var(--blue))}
+    #error{display:none;color:#9b1c1c;background:#fff0f0;border:1px solid #f3cccc;padding:10px;border-radius:8px;margin-top:12px}footer{text-align:center;color:#65788a;padding:12px 20px 28px;font-size:13px}footer a{color:var(--blue);margin:0 8px}.loader{display:none;margin:10px 0;color:var(--blue)}
+    #keybox{display:none;margin-top:12px}.keyrow{display:flex;gap:8px}.keyrow input{flex:1;padding:10px;border:1px solid var(--line);border-radius:8px}@media(max-width:780px){main{grid-template-columns:1fr}.drop{min-height:220px}}
+  </style>
+</head>
+<body>
+<header><span class="badge">RESEARCH USE ONLY</span><h1>Medical AI — Skeletal Maturation Classification</h1><p>Upload an image for prediction with ResNet-18. Model probabilities are uncalibrated indicators, not clinically validated confidence.</p></header>
+<main>
+<section class="card"><div id="drop" class="drop"><div id="prompt"><strong>Drop an image here</strong><br><br>or click to browse<br><small>PNG, JPG, JPEG · maximum 5 MiB</small></div><img id="preview" alt="Uploaded preview"></div>
+<input id="file" type="file" accept="image/png,image/jpeg,.png,.jpg,.jpeg" hidden><div class="actions"><button id="predict" class="primary" disabled>Run Prediction</button><button id="reset" class="secondary">Reset</button></div>
+<div id="keybox"><div class="keyrow"><input id="apikey" type="password" autocomplete="off" placeholder="Authorized API key"><button id="savekey" class="secondary">Use Key</button></div></div><div id="loader" class="loader">Running inference…</div><div id="error"></div></section>
+<section class="card"><div class="meta"><span id="model">ResNet-18</span><span id="version">fold_1</span></div><div id="result"><div>Predicted skeletal maturation class</div><div id="prediction" class="prediction"></div><div id="confidence"></div><div id="bars"></div><div id="time"></div></div></section>
+</main>
+<footer><strong>Research-use only.</strong> Not for diagnosis or patient care.<br><a href="https://github.com/omidhm/azure-medical-ai-api" target="_blank" rel="noopener">GitHub repository</a><a href="/docs" target="_blank">Swagger API</a></footer>
+<script>
+const drop=document.querySelector('#drop'),file=document.querySelector('#file'),preview=document.querySelector('#preview'),prompt=document.querySelector('#prompt'),predict=document.querySelector('#predict'),reset=document.querySelector('#reset'),error=document.querySelector('#error'),loader=document.querySelector('#loader');
+let selected=null,apiKey='';
+async function init(){try{const r=await fetch('/model-info');const m=await r.json();document.querySelector('#model').textContent=m.model_name||'Model';document.querySelector('#version').textContent=m.model_version||''}catch(e){}}
+function showFile(f){if(!f)return;if(!/^image\/(png|jpeg|jpg)$/.test(f.type)){showError('Please select a PNG, JPG, or JPEG image.');return}if(f.size>5*1024*1024){showError('Image exceeds 5 MiB.');return}selected=f;preview.src=URL.createObjectURL(f);preview.style.display='block';prompt.style.display='none';predict.disabled=false;error.style.display='none'}
+function showError(s){error.textContent=s;error.style.display='block'}drop.onclick=()=>file.click();file.onchange=e=>showFile(e.target.files[0]);
+['dragenter','dragover'].forEach(n=>drop.addEventListener(n,e=>{e.preventDefault();drop.classList.add('drag')}));['dragleave','drop'].forEach(n=>drop.addEventListener(n,e=>{e.prevent.preventDefault;drop.classList.remove('drag')}));
+drop.addEventListener('drop',e=>showFile(e.dataTransfer.files[0]));
+reset.onclick=()=>{selected=null;file.value='';preview.removeAttribute('src');preview.style.display='none';prompt.style.display='block';predict.disabled=true;error.style.display='none';loader.style.display='none';document.querySelector('#result').style.display='none'};
+document.querySelector('#savekey').onclick=()=>{apiKey=document.querySelector('#apikey').value;document.querySelector('#keybox').style.display='none';run()};
+async function run(){if(!selected)return;if(!apiKey){document.querySelector('#keybox').style.display='block';return}predict.disabled=true;loader.style.display='block';error.style.display='none';document.querySelector('#result').style.display='none';const fd=new FormData();fd.append('file',selected);
+try{const r=await fetch('/predict',{method:'POST',headers:{'X-API-Key':apiKey},body:fd});const d=await r.json();if(!r.ok)throw new Error(d.detail||'Prediction failed');document.querySelector('#prediction').textContent=d.predicted_class;document.querySelector('#confidence').textContent='Model probability: '+(d.confidence*100).toFixed(2)+'%';const bars=document.querySelector('#bars');bars.innerHTML='';Object.entries(d.probabilities).forEach(([label,p])=>{bars.insertAdjacentHTML('beforeend','<div class="prob-row"><div class="prob-head"><span>'+label+'</span><span>'+ (p*100).toFixed(2)+'%</span></div><div class="bar"><div class="fill" style="width:'+ (p*100).toFixed(2)+'%"></div></div></div>')});document.querySelector('#time').textContent='Inference time: '+d.inference_time_ms.toFixed(2)+' ms';document.querySelector('#result').style.display='block'}catch(e){showError(e.message)}finally{predict.disabled=false;loader.style.display='none'}}
+predict.onclick=run;init();
+</script>
+</body>
+</html>
+@@
+-['dragleave','drop'].forEach(n=>drop.addEventListener(n,e=>{e.prevent.preventDefault;drop.classList.remove('drag')}));
++['dragleave','drop'].forEach(n=>drop.addEventListener(n,e=>{e.preventDefault();drop.classList.remove('drag')}));
