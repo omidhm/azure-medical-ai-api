@@ -125,10 +125,10 @@ The returned values are model probabilities, not clinically validated confidence
 ## Security and privacy
 
 - Constant-time API-key comparison for uploaded-image inference.
-- Public synthetic and authenticated inference share durable rolling limits: five requests per minute and 50 total inference requests per 24 hours.
-- In trained Azure mode, `PUBLIC_USAGE_DB` must point to a persistent database file on the existing Azure Files mount. The app refuses to start in trained mode if this setting is missing.
-- The deployment script refuses to update the app unless an existing Azure Files volume is mounted at `/data`; it configures the limiter database as `/data/public_usage.sqlite3`. No new storage resource is created by the script.
-- HTTPS is required. The current Azure deployment remains IP-allowlisted until the new image, persistent database mount, API-key behavior, and inference are verified.
+- Public synthetic and authenticated inference share a global quota: five requests per minute and at most 50 inference requests per UTC day.
+- In trained Azure mode, `PUBLIC_RATE_LIMIT_BLOB_URL` must point to a private counter Blob in a container separate from the model weights. Updates use ETag conditional writes; the app fails closed if the quota Blob cannot be read or updated.
+- The existing managed identity has `Storage Blob Data Reader` only on the model container and `Storage Blob Data Contributor` only on the separate quota container. No new storage account or paid service is used.
+- HTTPS is required. The current Azure deployment remains IP-allowlisted until the new image, private quota Blob permissions, API-key behavior, and trained inference are verified.
 - Upload limit: 5 MiB and 16 megapixels.
 - Uploaded images are held only in memory and are not stored or logged.
 - Private checkpoints, exported weights, private configuration, datasets, and confidential results are excluded from Git and Docker build contexts.
@@ -137,7 +137,7 @@ The returned values are model probabilities, not clinically validated confidence
 
 ## Recruiter interview access
 
-After the persistent limiter is deployed and verified, the Azure website can accept HTTPS clients worldwide. The site and synthetic endpoint do not require a key; uploaded-image inference continues to require the API key. Keep ingress restricted until the persisted quota, trained-model response, and upload authentication have all been verified.
+After the Blob-backed limiter is deployed and verified, the Azure website can accept HTTPS clients worldwide. The site and synthetic endpoint do not require a key; uploaded-image inference continues to require the API key. Keep ingress restricted until the persisted Blob quota, trained-model response, and upload authentication have all been verified.
 
 The interview key is separate from `API_KEY`, is limited to 20 predictions per UTC day, and has a seven-day activation window. Usage is stored in a private SQLite database on an Azure Files share so that scale-to-zero and container restarts do not reset the quota.
 
@@ -169,11 +169,11 @@ docker build -t azure-medical-ai-api:local .
 docker run --rm -p 8000:8000 -e API_KEY="$API_KEY" -e MODEL_MODE=demo azure-medical-ai-api:local
 ```
 
-The public image intentionally starts in demo mode. A trained Azure deployment must set `PUBLIC_USAGE_DB` to a persistent mounted path.
+The public image intentionally starts in demo mode. A trained Azure deployment must set `PUBLIC_RATE_LIMIT_BLOB_URL` to the private daily counter Blob in the existing storage account.
 
 ## CI/CD and Azure
 
-GitHub Actions runs tests and builds/publishes the public GHCR image. Azure deployment remains a separately approved operation. Existing infrastructure is reused at 0.5 vCPU, 1 GiB RAM, min 0, max 1, North Central US. Scale-to-zero reduces idle cost; the persistent inference quota caps inference requests but is not a hard spending cap.
+GitHub Actions runs tests and builds/publishes the public GHCR image. Azure deployment remains a separately approved operation. Existing infrastructure is reused at 0.5 vCPU, 1 GiB RAM, min 0, max 1, North Central US. Scale-to-zero reduces idle cost; the Blob quota caps inference requests but is not a hard spending cap. Blob transactions use the existing storage account and may incur small transaction charges.
 
 ```bash
 ./scripts/deploy-azure.sh

@@ -10,6 +10,8 @@ MODEL_BLOB_URL="${MODEL_BLOB_URL:?Set MODEL_BLOB_URL to the private HTTPS Blob U
 MODEL_BLOB_SHA256="${MODEL_BLOB_SHA256:?Set MODEL_BLOB_SHA256 to the validated model digest.}"
 USER_ASSIGNED_IDENTITY_ID="${USER_ASSIGNED_IDENTITY_ID:?Set USER_ASSIGNED_IDENTITY_ID to the dedicated user-assigned identity resource ID.}"
 PACKAGE="ghcr.io/omidhm/azure-medical-ai-api"
+QUOTA_CONTAINER="prediction-quota"
+QUOTA_BLOB="synthetic-daily.json"
 
 for command_name in az python3; do
   command -v "$command_name" >/dev/null || {
@@ -52,6 +54,11 @@ PY
 readarray -t blob_parts <<<"$blob_parts_output"
 STORAGE_ACCOUNT="${blob_parts[0]}"
 MODEL_CONTAINER="${blob_parts[1]}"
+[[ "$MODEL_CONTAINER" != "$QUOTA_CONTAINER" ]] || {
+  echo "The quota counter must be in a separate container from private model weights." >&2
+  exit 1
+}
+PUBLIC_RATE_LIMIT_BLOB_URL="https://${STORAGE_ACCOUNT}.blob.core.windows.net/${QUOTA_CONTAINER}/${QUOTA_BLOB}"
 
 az account set --subscription "$SUBSCRIPTION_NAME"
 subscription_name="$(az account show --query name -o tsv)"
@@ -184,6 +191,21 @@ if access not in {"none", "off"}:
     raise SystemExit("Model Blob container allows anonymous access; refusing deployment.")
 PY
 
+quota_container_config="$(az storage container-rm show \
+  --storage-account "$STORAGE_ACCOUNT" \
+  --resource-group "$RESOURCE_GROUP" \
+  --name "$QUOTA_CONTAINER" \
+  --output json)"
+QUOTA_CONTAINER_JSON="$quota_container_config" python3 - <<'PY'
+import json
+import os
+
+container = json.loads(os.environ["QUOTA_CONTAINER_JSON"])
+access = (container.get("properties", {}).get("publicAccess") or "None").lower()
+if access not in {"none", "off"}:
+    raise SystemExit("Rate-limit Blob container allows anonymous access; refusing to deploy.")
+PY
+
 identity_config="$(az identity show --ids "$USER_ASSIGNED_IDENTITY_ID" --output json)"
 subscription_id="$(az account show --query id -o tsv)"
 identity_parts_output="$(IDENTITY_JSON="$identity_config" SUBSCRIPTION_ID="$subscription_id" python3 - "$USER_ASSIGNED_IDENTITY_ID" <<'PY'
@@ -241,18 +263,6 @@ if template.get("scale", {}).get("minReplicas") != 0 or template.get("scale", {}
 resources = containers[0].get("resources", {}) if containers else {}
 if float(resources.get("cpu", 0)) != 0.5 or resources.get("memory") not in {"1Gi", "1.0Gi"}:
     raise SystemExit("Existing app resources are not 0.5 vCPU / 1 GiB; refusing to alter them.")
-azure_file_volumes = {
-    volume.get("name")
-    for volume in template.get("volumes", [])
-    if volume.get("storageType") == "AzureFile"
-}
-mounts = containers[0].get("volumeMounts", []) if containers else []
-if not any(
-    mount.get("mountPath") == "/data"
-    and mount.get("volumeName") in azure_file_volumes
-    for mount in mounts
-):
-    raise SystemExit("Existing Azure Files volume is not mounted at /data; refusing to enable public inference.")
 env = containers[0].get("env", []) if containers else []
 api_key_env = next((item for item in env if item.get("name") == "API_KEY"), None)
 secret_names = {item.get("name") for item in props.get("configuration", {}).get("secrets", [])}
@@ -339,6 +349,22 @@ if [[ -z "$reader_assignment" || "$reader_assignment" == "None" ]]; then
   sleep 30
 fi
 
+quota_scope="${storage_id}/blobServices/default/containers/${QUOTA_CONTAINER}"
+quota_assignment="$(az role assignment list \
+  --assignee-object-id "$USER_ASSIGNED_PRINCIPAL_ID" \
+  --scope "$quota_scope" \
+  --query "[?roleDefinitionName=='Storage Blob Data Contributor'].id | [0]" \
+  --output tsv)"
+if [[ -z "$quota_assignment" || "$quota_assignment" == "None" ]]; then
+  az role assignment create \
+    --assignee-object-id "$USER_ASSIGNED_PRINCIPAL_ID" \
+    --assignee-principal-type ServicePrincipal \
+    --role "Storage Blob Data Contributor" \
+    --scope "$quota_scope" \
+    --output none
+  sleep 30
+fi
+
 az containerapp update \
   --name "$APP_NAME" \
   --resource-group "$RESOURCE_GROUP" \
@@ -348,7 +374,7 @@ az containerapp update \
     "MODEL_BLOB_URL=$MODEL_BLOB_URL" \
     "MODEL_BLOB_SHA256=$MODEL_BLOB_SHA256" \
     "AZURE_CLIENT_ID=$USER_ASSIGNED_CLIENT_ID" \
-    PUBLIC_USAGE_DB=/data/public_usage.sqlite3 \
+    "PUBLIC_RATE_LIMIT_BLOB_URL=$PUBLIC_RATE_LIMIT_BLOB_URL" \
     'MODEL_LABELS=["1","2","3","4","5"]' \
     MODEL_NAME=ResNet-18 \
     MODEL_VERSION=fold_1 \
@@ -360,13 +386,13 @@ after_contract="$(app_contract "$after_app")"
   echo "Post-deployment verification found an ingress, API-key, scale, or resource change; investigate immediately." >&2
   exit 1
 }
-APP_JSON="$after_app" python3 - "$IMAGE" "$MODEL_BLOB_URL" "$MODEL_BLOB_SHA256" "$USER_ASSIGNED_IDENTITY_ID" "$USER_ASSIGNED_CLIENT_ID" <<'PY'
+APP_JSON="$after_app" python3 - "$IMAGE" "$MODEL_BLOB_URL" "$MODEL_BLOB_SHA256" "$USER_ASSIGNED_IDENTITY_ID" "$USER_ASSIGNED_CLIENT_ID" "$PUBLIC_RATE_LIMIT_BLOB_URL" <<'PY'
 import json
 import os
 import sys
 
 app = json.loads(os.environ["APP_JSON"])
-expected_image, expected_url, expected_hash, expected_identity_id, expected_client_id = sys.argv[1:]
+expected_image, expected_url, expected_hash, expected_identity_id, expected_client_id, expected_quota_url = sys.argv[1:]
 props = app.get("properties", {})
 containers = props.get("template", {}).get("containers", [])
 container = containers[0] if containers else {}
@@ -381,8 +407,8 @@ if env.get("MODEL_BLOB_SHA256", {}).get("value") != expected_hash:
     raise SystemExit("MODEL_BLOB_SHA256 does not match the verified artifact.")
 if env.get("AZURE_CLIENT_ID", {}).get("value") != expected_client_id:
     raise SystemExit("AZURE_CLIENT_ID does not match the user-assigned identity.")
-if env.get("PUBLIC_USAGE_DB", {}).get("value") != "/data/public_usage.sqlite3":
-    raise SystemExit("PUBLIC_USAGE_DB is not configured on the existing persistent Azure Files mount.")
+if env.get("PUBLIC_RATE_LIMIT_BLOB_URL", {}).get("value") != expected_quota_url:
+    raise SystemExit("PUBLIC_RATE_LIMIT_BLOB_URL does not match the existing private quota container.")
 if env.get("API_KEY", {}).get("secretRef") is None:
     raise SystemExit("API_KEY secret reference is missing after deployment.")
 identity = app.get("identity") or {}

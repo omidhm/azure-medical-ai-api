@@ -12,9 +12,11 @@ Uploaded-image inference at `POST /predict` requires an API key of at least 32 c
 
 ## Rate limits and public access
 
-Synthetic and authenticated inference share a persistent rolling quota of five requests per minute and 50 total inference requests per 24 hours. Counts are stored in SQLite at `PUBLIC_USAGE_DB`. In trained Azure mode this setting is required; point it to the existing persistent Azure Files mount, not the container's temporary filesystem. The Azure deployment helper refuses to update the app if that mount is missing and configures `/data/public_usage.sqlite3`.
+Synthetic and authenticated inference share a global quota of five requests per minute and at most 50 inference requests per UTC day. In trained Azure mode, `PUBLIC_RATE_LIMIT_BLOB_URL` must identify a counter Blob in a private container separate from the model weights. Updates use ETag conditional writes so concurrent requests cannot exceed the quota. The app returns HTTP 503 without running inference if Blob Storage is unavailable or the counter state is invalid.
 
-The per-process in-memory limiter is not a spending control and resets during scale-to-zero. Do not remove the Azure IP restriction until the new image is running with the persistent database, the synthetic route reports the trained model, and unauthenticated uploaded-image requests return 401. The request quota limits inference calls, but it does not cap all Azure charges or prevent quota exhaustion by a public caller. Azure budget alerts are notifications, not hard spending limits.
+Use the existing user-assigned managed identity with `Storage Blob Data Reader` scoped to the model container and `Storage Blob Data Contributor` scoped only to the quota container. Do not grant write access to the model container or make either container public.
+
+Do not remove the Azure IP restriction until the new image is running with the Blob counter, the synthetic route reports the trained model, and unauthenticated uploaded-image requests return 401. The request quota limits inference calls, but it does not cap all Azure charges or prevent quota exhaustion by a public caller. Blob transactions use the existing storage account and may incur small transaction charges. Azure budget alerts are notifications, not hard spending limits.
 
 ## Upload controls
 

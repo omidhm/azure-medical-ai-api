@@ -1,18 +1,30 @@
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import io
 import os
 import sqlite3
 import time
+from datetime import datetime, timezone
+from threading import Lock
+from types import SimpleNamespace
 from unittest.mock import patch
 import time
 
 import pytest
 import torch
 import torch.nn as nn
+from azure.core import MatchConditions
+from azure.core.exceptions import (
+    AzureError,
+    ResourceExistsError,
+    ResourceModifiedError,
+    ResourceNotFoundError,
+)
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from app.main import DemoModel, app, load_trained_model_from_blob
+from app.main import DemoModel, app, load_trained_model_from_blob, reserve_prediction_slot
 
 os.environ["API_KEY"] = "test-only-key-not-for-production-123456"
 os.environ["MODEL_MODE"] = "demo"
@@ -30,9 +42,54 @@ def image_bytes(color="white"):
 headers = {"X-API-Key": os.environ["API_KEY"]}
 
 
-@pytest.fixture(autouse=True)
-def public_usage_db(monkeypatch, tmp_path):
-    monkeypatch.setenv("PUBLIC_USAGE_DB", str(tmp_path / "prediction_usage.sqlite3"))
+class FakeBlobBackend:
+    def __init__(self):
+        self.payload = None
+        self.etag = 0
+        self.lock = Lock()
+
+
+class FakeBlobClient:
+    def __init__(self, backend):
+        self.backend = backend
+
+    def get_blob_properties(self):
+        with self.backend.lock:
+            if self.backend.payload is None:
+                raise ResourceNotFoundError(message="missing blob")
+            return SimpleNamespace(etag=f'"{self.backend.etag}"')
+
+    def download_blob(self, etag, match_condition):
+        with self.backend.lock:
+            if self.backend.payload is None:
+                raise ResourceNotFoundError(message="missing blob")
+            if match_condition == MatchConditions.IfNotModified and etag != f'"{self.backend.etag}"':
+                raise ResourceModifiedError(message="stale etag")
+            payload = self.backend.payload
+        return SimpleNamespace(readall=lambda: payload)
+
+    def upload_blob(self, data, overwrite, etag=None, match_condition=None):
+        with self.backend.lock:
+            if match_condition == MatchConditions.IfMissing:
+                if self.backend.payload is not None:
+                    raise ResourceExistsError(message="blob already exists")
+            elif match_condition == MatchConditions.IfNotModified:
+                if self.backend.payload is None or etag != f'"{self.backend.etag}"':
+                    raise ResourceModifiedError(message="stale etag")
+            elif self.backend.payload is not None and not overwrite:
+                raise ResourceExistsError(message="blob already exists")
+            self.backend.payload = data.encode() if isinstance(data, str) else data
+            self.backend.etag += 1
+
+
+class UnavailableBlobClient:
+    def get_blob_properties(self):
+        raise AzureError("storage unavailable")
+
+
+class DummyCredential:
+    def close(self):
+        pass
 
 
 def test_health_and_root():
@@ -116,10 +173,23 @@ def test_trained_blob_startup_sets_demo_false(monkeypatch):
     monkeypatch.setenv("MODEL_MODE", "trained")
     monkeypatch.setenv("MODEL_BLOB_URL", "https://example.blob.core.windows.net/models/model.pt")
     monkeypatch.setenv("MODEL_BLOB_SHA256", "0" * 64)
+    monkeypatch.setenv(
+        "PUBLIC_RATE_LIMIT_BLOB_URL",
+        "https://example.blob.core.windows.net/prediction-quota/synthetic-daily.json",
+    )
     monkeypatch.delenv("MODEL_PATH", raising=False)
     monkeypatch.setattr("app.main.load_trained_model_from_blob", lambda *_: DemoModel().eval())
+    backend = FakeBlobBackend()
+    monkeypatch.setattr(
+        "app.main.build_rate_limit_blob_client",
+        lambda *_: (FakeBlobClient(backend), DummyCredential()),
+    )
     with TestClient(app) as client:
         assert client.get("/health").json()["demo"] is False
+        response = client.post("/predict/synthetic")
+        assert response.status_code == 200
+        assert response.json()["demo"] is False
+        assert response.json()["model_version"] == "fold_1"
 
 
 def test_demo_prediction_and_probabilities():
@@ -151,40 +221,79 @@ def test_synthetic_public_demo_needs_no_api_key():
         assert body["inference_time_ms"] >= 0
 
 
-def test_synthetic_rate_limit_persists_across_app_restarts(monkeypatch, tmp_path):
-    usage_db = tmp_path / "persistent-usage.sqlite3"
-    monkeypatch.setenv("PUBLIC_USAGE_DB", str(usage_db))
-    with TestClient(app) as client:
-        for _ in range(5):
-            assert client.post("/predict/synthetic").status_code == 200
+def test_blob_daily_quota_persists_across_client_instances():
+    backend = FakeBlobBackend()
+    now = datetime.now(timezone.utc).timestamp()
+    for _ in range(50):
+        reserve_prediction_slot(FakeBlobClient(backend), minute_limited=False, now=now)
 
-    with TestClient(app) as client:
-        response = client.post("/predict/synthetic")
-        assert response.status_code == 429
-        assert "limit" in response.json()["detail"].lower()
+    with pytest.raises(HTTPException) as error:
+        reserve_prediction_slot(FakeBlobClient(backend), minute_limited=False, now=now)
+    assert error.value.status_code == 429
 
 
-def test_synthetic_rate_limit_enforces_persistent_daily_cap(monkeypatch, tmp_path):
-    usage_db = tmp_path / "daily-usage.sqlite3"
-    monkeypatch.setenv("PUBLIC_USAGE_DB", str(usage_db))
-    with TestClient(app) as client:
-        now = time.time()
-        with sqlite3.connect(usage_db) as db:
-            db.executemany(
-                "INSERT INTO prediction_usage(requested_at, scope) VALUES (?, ?)",
-                [(now - index * 61, "standard") for index in range(50)],
-            )
-        response = client.post("/predict/synthetic")
-        assert response.status_code == 429
-        assert "daily" in response.json()["detail"].lower()
+def test_blob_daily_quota_is_atomic_under_concurrency():
+    backend = FakeBlobBackend()
+    now = datetime.now(timezone.utc).timestamp()
+
+    def reserve():
+        return reserve_prediction_slot(
+            FakeBlobClient(backend),
+            minute_limited=False,
+            now=now,
+        )
+
+    successes = 0
+    throttled = 0
+    with ThreadPoolExecutor(max_workers=32) as executor:
+        for future in [executor.submit(reserve) for _ in range(100)]:
+            try:
+                future.result()
+                successes += 1
+            except HTTPException as error:
+                assert error.status_code == 429
+                throttled += 1
+    assert successes == 50
+    assert throttled == 50
 
 
-def test_trained_mode_requires_persistent_usage_database(monkeypatch):
+def test_blob_quota_enforces_minute_limit():
+    backend = FakeBlobBackend()
+    now = datetime.now(timezone.utc).timestamp()
+    for _ in range(5):
+        reserve_prediction_slot(FakeBlobClient(backend), now=now)
+
+    with pytest.raises(HTTPException) as error:
+        reserve_prediction_slot(FakeBlobClient(backend), now=now)
+    assert error.value.status_code == 429
+
+
+def test_trained_mode_requires_blob_quota_configuration(monkeypatch):
     monkeypatch.setenv("MODEL_MODE", "trained")
-    monkeypatch.delenv("PUBLIC_USAGE_DB", raising=False)
-    with pytest.raises(RuntimeError, match="PUBLIC_USAGE_DB"):
+    monkeypatch.delenv("PUBLIC_RATE_LIMIT_BLOB_URL", raising=False)
+    with pytest.raises(RuntimeError, match="PUBLIC_RATE_LIMIT_BLOB_URL"):
         with TestClient(app):
             pass
+
+
+def test_blob_storage_failure_fails_closed(monkeypatch):
+    monkeypatch.setenv("MODEL_MODE", "trained")
+    monkeypatch.setenv("MODEL_BLOB_URL", "https://example.blob.core.windows.net/models/model.pt")
+    monkeypatch.setenv("MODEL_BLOB_SHA256", "0" * 64)
+    monkeypatch.setenv(
+        "PUBLIC_RATE_LIMIT_BLOB_URL",
+        "https://example.blob.core.windows.net/prediction-quota/synthetic-daily.json",
+    )
+    monkeypatch.delenv("MODEL_PATH", raising=False)
+    monkeypatch.setattr("app.main.load_trained_model_from_blob", lambda *_: DemoModel().eval())
+    monkeypatch.setattr(
+        "app.main.build_rate_limit_blob_client",
+        lambda *_: (UnavailableBlobClient(), DummyCredential()),
+    )
+    with TestClient(app) as client:
+        response = client.post("/predict/synthetic")
+        assert response.status_code == 503
+        assert "storage is unavailable" in response.json()["detail"]
 
 
 def test_upload_too_large():
