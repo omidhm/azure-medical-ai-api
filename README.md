@@ -4,6 +4,38 @@ An end-to-end medical image classification deployment framework built with PyTor
 
 **Research use only.** This project does not provide clinically validated predictions and must not be used for diagnosis or patient care.
 
+## Start here
+
+| What you want | Open |
+|---|---|
+| Use this project with a coding agent | [**MASTER_PROMPT.md**](./MASTER_PROMPT.md) |
+| Run the trained ResNet-18 app locally | [**Run the working local demo**](#run-the-working-local-demo) |
+| Review model and Azure deployment documentation | [Model integration](./docs/model-integration.md) |
+| Check security and privacy requirements | [Security documentation](./docs/security.md) |
+
+## Run the working local demo
+
+Use a synthetic image and a local API key. Do not upload patient images or research data.
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt -r requirements-dev.txt
+openssl rand -hex 32 | sed 's/^/API_KEY=/' > .env
+printf 'MODEL_MODE=demo\n' >> .env
+chmod 600 .env
+set -a
+source .env
+set +a
+./scripts/start-local.sh
+```
+
+Open [http://127.0.0.1:8000](http://127.0.0.1:8000), enter the local key from `.env`, select a synthetic PNG/JPG, and click **Run Prediction**.
+
+Open [http://127.0.0.1:8000/docs](http://127.0.0.1:8000/docs) for Swagger and [http://127.0.0.1:8000/model-info](http://127.0.0.1:8000/model-info) for model metadata.
+
+For the private ResNet-18 Fold 1 model, keep its weights outside Git and configure `MODEL_MODE=trained` plus one approved private model source. The local and cloud endpoints must report `demo=false` before the trained model is presented as running.
+
 ## Architecture
 
 ```mermaid
