@@ -247,7 +247,6 @@ container_scope="${storage_id}/blobServices/default/containers/${MODEL_CONTAINER
 reader_assignment="$(az role assignment list \
   --assignee-object-id "$principal_id" \
   --scope "$container_scope" \
-  --all \
   --query "[?roleDefinitionName=='Storage Blob Data Reader'].id | [0]" \
   --output tsv)"
 if [[ -z "$reader_assignment" || "$reader_assignment" == "None" ]]; then
