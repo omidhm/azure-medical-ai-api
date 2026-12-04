@@ -16,7 +16,7 @@ Synthetic and authenticated inference share a global quota of five requests per 
 
 Use the existing user-assigned managed identity with `Storage Blob Data Reader` scoped to the model container and `Storage Blob Data Contributor` scoped only to the quota container. Do not grant write access to the model container or make either container public.
 
-Do not remove the Azure IP restriction until the new image is running with the Blob counter, the synthetic route reports the trained model, and unauthenticated uploaded-image requests return 401. The request quota limits inference calls, but it does not cap all Azure charges or prevent quota exhaustion by a public caller. Blob transactions use the existing storage account and may incur small transaction charges. Azure budget alerts are notifications, not hard spending limits.
+The verified deployment exposes the website and synthetic prediction endpoint publicly over HTTPS. This is safe only for the documented synthetic route: uploaded-image inference remains API-key protected and the app has no other sensitive application routes. The ETag-backed Blob quota persists across restarts and scale-to-zero, but a public caller can still exhaust the request quota. The request quota limits inference calls; it does not cap all Azure charges. Blob transactions use the existing storage account and may incur small transaction charges. Azure budget alerts are notifications, not hard spending limits.
 
 ## Upload controls
 

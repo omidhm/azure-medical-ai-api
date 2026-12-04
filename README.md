@@ -2,10 +2,9 @@
 
 ## [**Click here to open the live ResNet-18 demo**](https://medical-ai-api.wonderfulrock-f7997bdf.northcentralus.azurecontainerapps.io/)
 
-The live Azure website automatically runs a synthetic image through the **trained ResNet-18 Fold 1** model and displays the predicted class, all five probabilities, and inference time. No API key is required for this synthetic demonstration. Uploaded-image inference remains API-key protected.
+The public Azure website automatically runs a synthetic image through the **trained ResNet-18 Fold 1** model and displays the predicted class, all five probabilities, and inference time. No API key is required for this synthetic demonstration. Uploaded-image inference remains API-key protected.
 
 > The live demo is for authorized research/interview use only. Do not upload patient images or confidential data.
-> The existing Azure ingress is currently IP-allowlisted. Public access should only be enabled after deploying and verifying the persistent request limiter described below.
 
 An end-to-end medical image classification deployment framework built with PyTorch, FastAPI, Docker, GitHub Actions, and Azure Container Apps. It separates a reusable public demonstration from optional private trained-model inference.
 
@@ -47,15 +46,30 @@ For the private ResNet-18 Fold 1 model, keep its weights outside Git and configu
 
 ```mermaid
 flowchart LR
-  U[Authorized user] -->|HTTPS + API key| I[Azure Container Apps]
+  C[Recruiter or authorized uploader] -->|HTTPS; public synthetic or API-key-protected upload| I[Azure Container Apps]
   I -->|224x224 RGB tensor| M{ResNet-18 inference}
   M -->|five class probabilities| I
-  I -->|JSON| U
+  I -->|JSON| C
   G[GitHub Actions] -->|tests and image| R[GHCR]
   R -->|public reusable image| I
 ```
 
 The public Docker image contains no model weights. Private checkpoints and exported private models are mounted or deployed only through an explicitly approved secure configuration.
+
+## Verified Azure deployment
+
+Verified on 2026-12-04:
+
+- Website: [Open the live ResNet-18 demo](https://medical-ai-api.wonderfulrock-f7997bdf.northcentralus.azurecontainerapps.io/)
+- Existing resources: `medical-ai-api` in `medical-ai` and `medical-env`, North Central US.
+- Deployed image: `ghcr.io/omidhm/azure-medical-ai-api:d8af7e583c2c48929d9071d6664f3bc53eaea79d`.
+- Model: private trained ResNet-18 Fold 1; `/health`, `/model-info`, and inference return `demo=false`.
+- Public website and `POST /predict/synthetic`: no API key; live browser inference returned HTTP 200 with five class probabilities.
+- Uploaded-image `POST /predict`: API-key protected; an unauthenticated upload returned HTTP 401, including from the external browser.
+- Quota: five requests per minute and 50 per UTC day, persisted in the existing private quota Blob using managed identity and ETag conditional updates. The 50th request succeeded, the 51st returned HTTP 429, and the 429 persisted after an Azure Portal Stop/Start.
+- Azure Container Apps Consumption, 0.5 vCPU, 1 GiB memory, minimum replicas 0, maximum 1, HTTPS enabled. The public ingress IP restriction was removed only after inference, quota persistence, and upload authentication checks.
+
+The quota limits inference calls, not all Azure charges. Budget alerts are notifications, not a hard spending limit.
 
 ## Models
 
@@ -128,7 +142,7 @@ The returned values are model probabilities, not clinically validated confidence
 - Public synthetic and authenticated inference share a global quota: five requests per minute and at most 50 inference requests per UTC day.
 - In trained Azure mode, `PUBLIC_RATE_LIMIT_BLOB_URL` must point to a private counter Blob in a container separate from the model weights. Updates use ETag conditional writes; the app fails closed if the quota Blob cannot be read or updated.
 - The existing managed identity has `Storage Blob Data Reader` only on the model container and `Storage Blob Data Contributor` only on the separate quota container. No new storage account or paid service is used.
-- HTTPS is required. The current Azure deployment remains IP-allowlisted until the new image, private quota Blob permissions, API-key behavior, and trained inference are verified.
+- HTTPS is required. The verified recruiter website and synthetic endpoint are publicly reachable; uploaded-image inference still requires the existing API key. Health and model metadata endpoints expose status/configuration only, not credentials or model weights.
 - Upload limit: 5 MiB and 16 megapixels.
 - Uploaded images are held only in memory and are not stored or logged.
 - Private checkpoints, exported weights, private configuration, datasets, and confidential results are excluded from Git and Docker build contexts.
@@ -137,9 +151,9 @@ The returned values are model probabilities, not clinically validated confidence
 
 ## Recruiter interview access
 
-After the Blob-backed limiter is deployed and verified, the Azure website can accept HTTPS clients worldwide. The site and synthetic endpoint do not require a key; uploaded-image inference continues to require the API key. Keep ingress restricted until the persisted Blob quota, trained-model response, and upload authentication have all been verified.
+The verified Azure website accepts HTTPS clients worldwide. The site and synthetic endpoint do not require a key; uploaded-image inference continues to require the API key. The deployed Blob-backed limiter is shared across replicas and persists through restarts and scale-to-zero.
 
-The interview key is separate from `API_KEY`, is limited to 20 predictions per UTC day, and has a seven-day activation window. Usage is stored in a private SQLite database on an Azure Files share so that scale-to-zero and container restarts do not reset the quota.
+The optional interview-key feature is not part of the deployed recruiter demo. Its helper script configures an Azure Files share and retrieves a storage account key to mount it; do not run it without explicit approval for that storage configuration. The deployed demo uses the existing API-key secret for uploads and the private Blob quota for inference limits.
 
 ```bash
 ./scripts/interview-key.sh activate
@@ -184,7 +198,7 @@ GitHub Actions runs tests and builds/publishes the public GHCR image. Azure depl
 
 Private trained weights are never committed to this repository or baked into the public Docker image. Authorized Azure transfer is documented separately.
 See [Model Integration](docs/model-integration.md) for private Blob storage and managed-identity configuration.
-The `scripts/provision-model-storage.sh`, `scripts/deploy-azure.sh`, and `scripts/verify-azure.sh` flow is intended for the existing approved Azure deployment; it preserves the app's API-key secret reference, HTTPS ingress, IP allowlist, scale limits, and resource allocation.
+The `scripts/provision-model-storage.sh`, `scripts/deploy-azure.sh`, and `scripts/verify-azure.sh` flow is intended for the existing approved Azure deployment; it preserves the app's API-key secret reference, HTTPS ingress, existing ingress restrictions, scale limits, and resource allocation.
 
 ## Adapting the framework
 
