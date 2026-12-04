@@ -34,7 +34,7 @@ uvicorn app.main:app --host 127.0.0.1 --port 8000
 # Private trained model
 export API_KEY="$(openssl rand -hex 32)"
 export MODEL_MODE=trained
-export MODEL_PATH=/private/path/resnet18_fold_1_epoch__best_acc.pt
+export MODEL_PATH=/private/path/model.pt
 export MODEL_LABELS='["1","2","3","4","5"]'
 uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
