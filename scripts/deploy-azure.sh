@@ -8,6 +8,7 @@ SUBSCRIPTION_NAME="Azure for Students"
 IMAGE="${IMAGE:?Set IMAGE to the public GHCR image tagged with its 40-character commit SHA.}"
 MODEL_BLOB_URL="${MODEL_BLOB_URL:?Set MODEL_BLOB_URL to the private HTTPS Blob URL.}"
 MODEL_BLOB_SHA256="${MODEL_BLOB_SHA256:?Set MODEL_BLOB_SHA256 to the validated model digest.}"
+USER_ASSIGNED_IDENTITY_ID="${USER_ASSIGNED_IDENTITY_ID:?Set USER_ASSIGNED_IDENTITY_ID to the dedicated user-assigned identity resource ID.}"
 PACKAGE="ghcr.io/omidhm/azure-medical-ai-api"
 
 for command_name in az python3; do
@@ -183,12 +184,48 @@ if access not in {"none", "off"}:
     raise SystemExit("Model Blob container allows anonymous access; refusing deployment.")
 PY
 
+identity_config="$(az identity show --ids "$USER_ASSIGNED_IDENTITY_ID" --output json)"
+subscription_id="$(az account show --query id -o tsv)"
+identity_parts_output="$(IDENTITY_JSON="$identity_config" SUBSCRIPTION_ID="$subscription_id" python3 - "$USER_ASSIGNED_IDENTITY_ID" <<'PY'
+import json
+import os
+import sys
+import uuid
+
+identity = json.loads(os.environ["IDENTITY_JSON"])
+expected_id = sys.argv[1]
+subscription_id = os.environ["SUBSCRIPTION_ID"]
+resource_id = identity.get("id", "")
+prefix = (
+    f"/subscriptions/{subscription_id}/resourceGroups/medical-ai/"
+    "providers/Microsoft.ManagedIdentity/userAssignedIdentities/"
+)
+if resource_id.lower() != expected_id.lower() or not resource_id.lower().startswith(prefix.lower()):
+    raise SystemExit("User-assigned identity must be in the Azure for Students subscription and medical-ai resource group.")
+if "".join(char for char in identity.get("location", "").lower() if char.isalnum()) != "northcentralus":
+    raise SystemExit("User-assigned identity must be in North Central US.")
+client_id = identity.get("clientId", "")
+principal_id = identity.get("principalId", "")
+try:
+    uuid.UUID(client_id)
+    uuid.UUID(principal_id)
+except (ValueError, AttributeError):
+    raise SystemExit("User-assigned identity is missing valid client or principal IDs.")
+print(client_id)
+print(principal_id)
+PY
+)"
+readarray -t identity_parts <<<"$identity_parts_output"
+USER_ASSIGNED_CLIENT_ID="${identity_parts[0]}"
+USER_ASSIGNED_PRINCIPAL_ID="${identity_parts[1]}"
+
 before_app="$(az containerapp show --name "$APP_NAME" --resource-group "$RESOURCE_GROUP" --output json)"
-APP_JSON="$before_app" python3 - <<'PY'
+APP_JSON="$before_app" USER_ASSIGNED_IDENTITY_ID="$USER_ASSIGNED_IDENTITY_ID" python3 - <<'PY'
 import json
 import os
 
 app = json.loads(os.environ["APP_JSON"])
+expected_identity_id = os.environ["USER_ASSIGNED_IDENTITY_ID"].lower()
 props = app.get("properties", {})
 ingress = props.get("configuration", {}).get("ingress", {})
 template = props.get("template", {})
@@ -212,9 +249,12 @@ if not api_key_env or not api_key_env.get("secretRef") or api_key_env["secretRef
 if any(item.get("name") == "MODEL_PATH" for item in env):
     raise SystemExit("Existing MODEL_PATH is set; refusing to replace model configuration implicitly.")
 identity = app.get("identity") or {}
-identity_type = identity.get("type", "")
-if "UserAssigned" in identity_type:
-    raise SystemExit("Existing user-assigned identity requires a separate review.")
+identity_type = identity.get("type", "").lower()
+identity_ids = {item.lower() for item in (identity.get("userAssignedIdentities") or {})}
+if "systemassigned" in identity_type:
+    raise SystemExit("Existing system-assigned identity requires a separate review.")
+if identity_ids - {expected_identity_id}:
+    raise SystemExit("Existing app has a different user-assigned identity; refusing to replace it.")
 PY
 
 app_contract() {
@@ -251,40 +291,35 @@ PY
 }
 before_contract="$(app_contract "$before_app")"
 
-if [[ "$(az containerapp show --name "$APP_NAME" --resource-group "$RESOURCE_GROUP" --query identity.type -o tsv)" != *SystemAssigned* ]]; then
-  az containerapp identity assign \
-    --name "$APP_NAME" \
-    --resource-group "$RESOURCE_GROUP" \
-    --system-assigned \
-    --output none
-fi
-
 app_identity="$(az containerapp show --name "$APP_NAME" --resource-group "$RESOURCE_GROUP" --output json)"
-principal_id="$(APP_JSON="$app_identity" python3 - <<'PY'
+if ! APP_JSON="$app_identity" USER_ASSIGNED_IDENTITY_ID="$USER_ASSIGNED_IDENTITY_ID" python3 - <<'PY'
 import json
 import os
 
 app = json.loads(os.environ["APP_JSON"])
 identity = app.get("identity") or {}
-if "SystemAssigned" not in identity.get("type", ""):
-    raise SystemExit("Container App system-assigned identity is unavailable.")
-print(identity.get("principalId", ""))
+assigned = {item.lower() for item in (identity.get("userAssignedIdentities") or {})}
+if os.environ["USER_ASSIGNED_IDENTITY_ID"].lower() not in assigned:
+    raise SystemExit(1)
 PY
-)"
-[[ "$principal_id" =~ ^[0-9a-fA-F-]{36}$ ]] || {
-  echo "Could not read the Container App managed identity principal ID." >&2
-  exit 1
-}
+then
+  az containerapp identity assign \
+    --name "$APP_NAME" \
+    --resource-group "$RESOURCE_GROUP" \
+    --user-assigned "$USER_ASSIGNED_IDENTITY_ID" \
+    --output none
+fi
+
 storage_id="$(az storage account show --name "$STORAGE_ACCOUNT" --resource-group "$RESOURCE_GROUP" --query id -o tsv)"
 container_scope="${storage_id}/blobServices/default/containers/${MODEL_CONTAINER}"
 reader_assignment="$(az role assignment list \
-  --assignee-object-id "$principal_id" \
+  --assignee-object-id "$USER_ASSIGNED_PRINCIPAL_ID" \
   --scope "$container_scope" \
   --query "[?roleDefinitionName=='Storage Blob Data Reader'].id | [0]" \
   --output tsv)"
 if [[ -z "$reader_assignment" || "$reader_assignment" == "None" ]]; then
   az role assignment create \
-    --assignee-object-id "$principal_id" \
+    --assignee-object-id "$USER_ASSIGNED_PRINCIPAL_ID" \
     --assignee-principal-type ServicePrincipal \
     --role "Storage Blob Data Reader" \
     --scope "$container_scope" \
@@ -300,6 +335,7 @@ az containerapp update \
     MODEL_MODE=trained \
     "MODEL_BLOB_URL=$MODEL_BLOB_URL" \
     "MODEL_BLOB_SHA256=$MODEL_BLOB_SHA256" \
+    "AZURE_CLIENT_ID=$USER_ASSIGNED_CLIENT_ID" \
     'MODEL_LABELS=["1","2","3","4","5"]' \
     MODEL_NAME=ResNet-18 \
     MODEL_VERSION=fold_1 \
@@ -311,13 +347,13 @@ after_contract="$(app_contract "$after_app")"
   echo "Post-deployment verification found an ingress, API-key, scale, or resource change; investigate immediately." >&2
   exit 1
 }
-APP_JSON="$after_app" python3 - "$IMAGE" "$MODEL_BLOB_URL" "$MODEL_BLOB_SHA256" <<'PY'
+APP_JSON="$after_app" python3 - "$IMAGE" "$MODEL_BLOB_URL" "$MODEL_BLOB_SHA256" "$USER_ASSIGNED_IDENTITY_ID" "$USER_ASSIGNED_CLIENT_ID" <<'PY'
 import json
 import os
 import sys
 
 app = json.loads(os.environ["APP_JSON"])
-expected_image, expected_url, expected_hash = sys.argv[1:]
+expected_image, expected_url, expected_hash, expected_identity_id, expected_client_id = sys.argv[1:]
 props = app.get("properties", {})
 containers = props.get("template", {}).get("containers", [])
 container = containers[0] if containers else {}
@@ -330,10 +366,14 @@ if env.get("MODEL_BLOB_URL", {}).get("value") != expected_url:
     raise SystemExit("MODEL_BLOB_URL does not match the requested model source.")
 if env.get("MODEL_BLOB_SHA256", {}).get("value") != expected_hash:
     raise SystemExit("MODEL_BLOB_SHA256 does not match the verified artifact.")
+if env.get("AZURE_CLIENT_ID", {}).get("value") != expected_client_id:
+    raise SystemExit("AZURE_CLIENT_ID does not match the user-assigned identity.")
 if env.get("API_KEY", {}).get("secretRef") is None:
     raise SystemExit("API_KEY secret reference is missing after deployment.")
-if "SystemAssigned" not in (app.get("identity") or {}).get("type", ""):
-    raise SystemExit("System-assigned identity is missing after deployment.")
+identity = app.get("identity") or {}
+assigned = {item.lower() for item in (identity.get("userAssignedIdentities") or {})}
+if "SystemAssigned" in identity.get("type", "") or expected_identity_id.lower() not in assigned:
+    raise SystemExit("Expected user-assigned identity is missing after deployment.")
 PY
 
 fqdn="$(az containerapp show --name "$APP_NAME" --resource-group "$RESOURCE_GROUP" \

@@ -41,7 +41,12 @@ def test_model_info():
         assert result["input"] == {"width": 224, "height": 224, "channels": 3}
 
 
-def test_blob_model_loader_uses_managed_identity_and_checks_digest():
+@pytest.mark.parametrize("client_id", [None, "01234567-89ab-cdef-0123-456789abcdef"])
+def test_blob_model_loader_uses_managed_identity_and_checks_digest(client_id, monkeypatch):
+    if client_id is None:
+        monkeypatch.delenv("AZURE_CLIENT_ID", raising=False)
+    else:
+        monkeypatch.setenv("AZURE_CLIENT_ID", client_id)
     url = "https://example.blob.core.windows.net/models/model.pt"
     module = nn.Sequential(nn.AdaptiveAvgPool2d((1, 1)), nn.Flatten(), nn.Linear(3, 5)).eval()
     scripted = torch.jit.trace(module, torch.zeros(1, 3, 224, 224))
@@ -63,7 +68,7 @@ def test_blob_model_loader_uses_managed_identity_and_checks_digest():
                 url, ["1", "2", "3", "4", "5"], hashlib.sha256(payload).hexdigest()
             )
 
-    credential_factory.assert_called_once_with()
+    credential_factory.assert_called_once_with(client_id=client_id)
     credential_factory.return_value.close.assert_called_once_with()
     blob_factory.assert_called_once_with(url, credential=credential_factory.return_value)
     assert model.training is False

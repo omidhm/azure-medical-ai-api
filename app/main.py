@@ -91,7 +91,8 @@ def load_trained_model_from_blob(blob_url, labels, expected_sha256):
     if not re.fullmatch(r"[a-fA-F0-9]{64}", expected_sha256):
         raise RuntimeError("MODEL_BLOB_SHA256 must be a 64-character hexadecimal SHA-256 digest")
 
-    credential = ManagedIdentityCredential()
+    client_id = os.getenv("AZURE_CLIENT_ID", "").strip() or None
+    credential = ManagedIdentityCredential(client_id=client_id)
     try:
         blob_client = BlobClient.from_blob_url(blob_url, credential=credential)
         suffix = Path(parsed_url.path).suffix.lower()
