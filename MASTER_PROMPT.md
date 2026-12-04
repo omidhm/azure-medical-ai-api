@@ -1,52 +1,29 @@
-# Master Prompt for Medical AI Project
+# Agent Instructions for the Existing Medical AI API
 
-Read `AGENTS.md` if present, `README.md`, and the relevant documentation in this repository.
+Read `README.md`, `docs/security.md`, `docs/model-integration.md`, and the verified Azure runbook before making changes.
 
-## Project context
+## Verified current state
 
-- **Project:** Azure Medical AI API
-- **Model:** Trained ResNet-18, Fold 1
-- **Task:** Spheno-occipital synchondrosis (SOS) five-class skeletal maturation classification
-- **Labels:** `1`, `2`, `3`, `4`, `5`
-- **Preprocessing:** PIL RGB conversion, resize to `224x224`, convert to tensor `[0,1]`, no normalization
-- **Research status:** Research use only; not clinically validated
+- Public website: `https://medical-ai-api.wonderfulrock-f7997bdf.northcentralus.azurecontainerapps.io/`
+- Existing resources: subscription Azure for Students, resource group `medical-ai`, region North Central US, app `medical-ai-api`, environment `medical-env`.
+- Deployed image: `ghcr.io/omidhm/azure-medical-ai-api:d8af7e583c2c48929d9071d6664f3bc53eaea79d`.
+- Model: actual private ResNet-18 Fold 1 weights, five classes, original preprocessing (RGB, resize 224x224, tensor [0,1], no normalization); trained responses report `demo=false`.
+- Public `GET /`, `GET /health`, `GET /model-info`, and `POST /predict/synthetic`; synthetic route is keyless.
+- `POST /predict` for uploaded images requires the existing `api-key` secret reference. Never retrieve, print, rotate, or generate that key.
+- Persistent global inference limits: five requests/minute and 50/day, private Blob counter with ETag concurrency, managed identity, fail-closed storage behavior.
+- Consumption, 0.5 vCPU, 1 GiB, minimum 0 / maximum 1 replica, HTTPS. Public access has been enabled after live verification.
 
-## Operating requirements
+## Scope and guardrails
 
-- Preserve the existing Azure Medical AI project and Git history.
-- Use the existing FastAPI, PyTorch, Docker, GitHub Actions, and Azure Container Apps implementation.
-- Keep private model weights outside Git and Docker build contexts.
-- Use the actual trained ResNet-18 model in trained mode and verify `demo=false`.
-- Do not confuse demo inference with trained-model inference.
-- Test with synthetic images or institution-approved samples only.
-- Require and preserve API-key authentication.
-- Preserve 5 MiB upload limits and network controls.
-- Keep Azure replicas at minimum zero and maximum one.
-- Reuse existing Azure resources wherever possible.
-- Do not create paid resources or change external network access without explicit approval.
-- Keep UIC Conditional Access and Azure authentication blockers clearly identified.
+- This repository is already working. Do not redeploy, rebuild, retrain, modify Azure, change ingress/authentication, or alter the deployed image unless the user explicitly asks.
+- When source work is requested, keep changes surgical and preserve the ResNet-18 architecture, private weights, labels, preprocessing, inference contract, API-key protection, and persistent quota.
+- Use synthetic images only; never upload patient data, research data, model weights, secrets, or credentials to GitHub or external tools.
+- Do not create paid resources, storage accounts, identities, or Azure Files mounts.
+- Do not use storage account keys or grant the operator personal Blob data access.
+- Do not claim authorized upload success unless tested through a securely available key without exposing it.
 
-## Trained model inputs
+## Azure access
 
-**Private model location:**
-[MODEL_PATH]
+Local Azure CLI and device-code authentication previously failed with UIC Conditional Access (`AADSTS53003`). Do not retry local login or bypass policy. If Azure work is explicitly requested and institutionally permitted, use Azure Portal Cloud Shell, then run `az account set --subscription "Azure for Students"` and verify with `az account show` after every session restart.
 
-**Existing preprocessing and inference code:**
-[CODE_PATH]
-
-**Model artifact SHA-256:**
-[MODEL_SHA256]
-
-**Azure private Blob URL:**
-[PRIVATE_BLOB_URL]
-
-**Azure managed identity resource ID:**
-[USER_ASSIGNED_IDENTITY_ID]
-
-## Requested work
-
-[DESCRIBE_APPLICATION_OR_CHANGE]
-
-Perform preflight checks, use existing verified implementation paths, test locally with synthetic data, update documentation, and verify GitHub Actions.
-
-Do not retrain the model, upload patient images or confidential datasets, expose API keys or private paths, or claim successful Azure inference without live verification.
+For this Express Container Apps environment, `az containerapp revision restart` is unsupported and `az containerapp stop` was unrecognized. Portal Overview Stop/Start was the verified restart process. The detailed operator runbook is in the private `omidhm/reusable-ai-deployment` repository (authenticated access required).

@@ -153,28 +153,7 @@ The returned values are model probabilities, not clinically validated confidence
 
 The verified Azure website accepts HTTPS clients worldwide. The site and synthetic endpoint do not require a key; uploaded-image inference continues to require the API key. The deployed Blob-backed limiter is shared across replicas and persists through restarts and scale-to-zero.
 
-The optional interview-key feature is not part of the deployed recruiter demo. Its helper script configures an Azure Files share and retrieves a storage account key to mount it; do not run it without explicit approval for that storage configuration. The deployed demo uses the existing API-key secret for uploads and the private Blob quota for inference limits.
-
-```bash
-./scripts/interview-key.sh activate
-./scripts/interview-key.sh renew
-./scripts/interview-key.sh rotate
-./scripts/interview-key.sh revoke
-./scripts/interview-key.sh status
-```
-
-The scripts generate or update the key only under `~/.config/medical-ai/` with owner-only permissions and in an Azure Container Apps secret. They never print the key. To retrieve the personal key privately:
-
-```bash
-mkdir -p ~/.config/medical-ai
-chmod 700 ~/.config/medical-ai
-az containerapp secret show -n medical-ai-api -g medical-ai \
-  --secret-name api-key --query value -o tsv > ~/.config/medical-ai/api-key
-chmod 600 ~/.config/medical-ai/api-key
-unset API_KEY
-```
-
-Do not paste the value into chat, source control, shell history, or application logs.
+The optional interview-key helper is not part of the deployed demo. It configures an Azure Files share and handles a storage account key; the current Container App has no persistent Azure Files mount. Do not run these helpers or retrieve the deployed API key for recruiter access. The public synthetic route is keyless, and uploaded-image inference stays protected.
 
 ## Docker
 
@@ -187,18 +166,11 @@ The public image intentionally starts in demo mode. A trained Azure deployment m
 
 ## CI/CD and Azure
 
-GitHub Actions runs tests and builds/publishes the public GHCR image. Azure deployment remains a separately approved operation. Existing infrastructure is reused at 0.5 vCPU, 1 GiB RAM, min 0, max 1, North Central US. Scale-to-zero reduces idle cost; the Blob quota caps inference requests but is not a hard spending cap. Blob transactions use the existing storage account and may incur small transaction charges.
-
-```bash
-./scripts/deploy-azure.sh
-./scripts/verify-azure.sh
-./scripts/start-azure.sh
-./scripts/stop-azure.sh
-```
+GitHub Actions runs tests and builds/publishes the public GHCR image under both `:main` and the full commit SHA. It has no Azure deployment job; even documentation-only pushes can build an image, but do not change the running app. For documentation-only commits where no checks are required, `[skip ci]` avoids an unnecessary image build; never use it for code changes or required checks. Azure changes are separate, explicitly approved operations. The existing app uses 0.5 vCPU, 1 GiB RAM, min 0, max 1, North Central US. The detailed operator runbook is maintained in the private `omidhm/reusable-ai-deployment` repository (authenticated access required); see [Model Integration](./docs/model-integration.md) for the public project's verified configuration. Do not rerun deployment or provisioning scripts merely to inspect the working app.
 
 Private trained weights are never committed to this repository or baked into the public Docker image. Authorized Azure transfer is documented separately.
 See [Model Integration](docs/model-integration.md) for private Blob storage and managed-identity configuration.
-The `scripts/provision-model-storage.sh`, `scripts/deploy-azure.sh`, and `scripts/verify-azure.sh` flow is intended for the existing approved Azure deployment; it preserves the app's API-key secret reference, HTTPS ingress, existing ingress restrictions, scale limits, and resource allocation.
+The helper scripts are not the procedure used to verify the current live deployment. In particular, `scripts/provision-model-storage.sh` can create a storage account/container and temporarily grant the signed-in user Blob data access, while `scripts/deploy-azure.sh` requires an existing narrow IPv4 ingress allowlist and refuses the current public, unrestricted-ingress state. Do not run these scripts against the live app. For a future deployment, review their exact effects and obtain approval first; see [Model Integration](docs/model-integration.md) for the current configuration and constraints.
 
 ## Adapting the framework
 

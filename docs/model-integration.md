@@ -33,16 +33,22 @@ Disable anonymous blob access and require HTTPS/TLS. Assign a dedicated user-ass
 
 The storage endpoint may be internet-routable while the blob remains private through disabled anonymous access and identity-based authorization. If institutional policy requires a private network endpoint, integrate the Container Apps environment with a VNet and estimate that networking separately before provisioning.
 
-## Existing Container App deployment
+## Existing verified Azure deployment
 
-The Azure scripts are deliberately scoped to the existing `medical-ai-api` app and `medical-env` environment. After the immutable public GHCR image has passed CI:
+The existing deployment is already running; do not recreate or provision its resources to verify it. Its approved configuration is:
 
-1. Authenticate with Azure CLI. The deploy script verifies the public immutable GHCR tag anonymously and requires no additional GitHub OAuth scope. Set `STORAGE_ACCOUNT` to an available 3-24 character lowercase alphanumeric name if the documented default is unavailable.
-2. Set `MODEL_FILE` to the validated private TorchScript `.pt` artifact and run `scripts/provision-model-storage.sh`. It transfers only that `.pt` artifact (never the raw `.pth` checkpoint), stores its SHA-256 as Blob metadata, and removes any temporary container-scoped upload role after transfer.
-3. Create a dedicated user-assigned identity in `medical-ai` and North Central US, then set `USER_ASSIGNED_IDENTITY_ID` to its full Azure resource ID. For example: `az identity create --name medical-ai-api-model-reader --resource-group medical-ai --location northcentralus --query id -o tsv`.
-4. Use the script's `MODEL_BLOB_URL` and `MODEL_BLOB_SHA256` output with `IMAGE=ghcr.io/omidhm/azure-medical-ai-api:<40-character-commit-sha>` and `USER_ASSIGNED_IDENTITY_ID` when running `scripts/deploy-azure.sh`.
-5. Set `API_KEY_FILE` to the existing private API-key file and run `scripts/verify-azure.sh` for health, trained-mode metadata, API-key behavior, and one synthetic-image inference.
+- Subscription: Azure for Students; resource group `medical-ai`; North Central US.
+- Container App `medical-ai-api`; environment `medical-env`; Consumption, 0.5 vCPU, 1 GiB, minimum 0 / maximum 1 replica.
+- Immutable GHCR image `ghcr.io/omidhm/azure-medical-ai-api:d8af7e583c2c48929d9071d6664f3bc53eaea79d`, published by GitHub Actions.
+- Private model Blob in the existing `medicalaisosf1` account and `models` container, read by `medical-ai-api-model-reader` with container-scoped `Storage Blob Data Reader`.
+- Private quota Blob in the separate `prediction-quota` container; the same identity has `Storage Blob Data Contributor` scoped only to that container. ETag conditional updates persist the 5/minute and 50/day quota.
+- The existing API key remains a Container Apps secret reference. Public `/` and `/predict/synthetic` work without it; `/predict` requires it.
+- The image, real ResNet-18 Fold 1 inference, upload 401, quota 429 before/after Portal Stop/Start, and external public demo were verified on 2026-12-04.
 
-Deployment refuses mutable image tags, public containers, invalid model digests, missing budget alerts, and unexpected existing infrastructure. It assigns the supplied user-assigned identity `Storage Blob Data Reader` only on the model container. It does not read or rotate the existing API-key secret, alter the URL or IP allowlist, change HTTPS, scaling, CPU, memory, or logging, or deploy patient images. The verification script reads the existing private API key file without printing it; if that key does not match the deployed secret, verification stops without changing credentials.
+Local Azure CLI and device-code authentication returned `AADSTS53003`. Use Azure Portal Cloud Shell when institutionally permitted; select and verify the Azure for Students subscription every time the Cloud Shell session restarts. Do not retry blocked local authentication or bypass Conditional Access.
 
-The approved Hot LRS storage estimate for the 44,850,999-byte model is about `$0.00093/month` for stored bytes, plus operations and data-transfer charges. The `$10` budget is an alert, not a hard cap. No Private Endpoint or VNet integration is included.
+For future updates to this existing deployment, use the detailed operator runbook maintained in the private `omidhm/reusable-ai-deployment` repository (authenticated access required). Do not run `scripts/provision-model-storage.sh`, create another storage account/identity, grant your personal account Blob data access, use storage account keys, or change ingress before all checks pass. The runbook covers immutable GHCR tags, production/test quota Blobs, scoped permissions, the Cloud Shell sequence, and Express-environment Portal Stop/Start.
+
+## New project provisioning
+
+For a different project, first inventory and reuse approved resources. The provisioning scripts are not evidence that a resource is approved or free. Request approval and estimate costs before creating storage, identities, Container Apps environments, network integration, or logging. Never use private model weights in Git, GHCR, or a public Docker build context.
