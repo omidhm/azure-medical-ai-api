@@ -134,7 +134,8 @@ import os
 env = json.loads(os.environ["ENVIRONMENT_JSON"])
 props = env.get("properties", {})
 logs = props.get("appLogsConfiguration", {}) or {}
-if env.get("location", "").lower() != "northcentralus":
+region = "".join(char for char in env.get("location", "").lower() if char.isalnum())
+if region != "northcentralus":
     raise SystemExit("Existing Container Apps environment is not in North Central US.")
 if logs.get("destination") not in (None, "none") or logs.get("logAnalyticsConfiguration") or logs.get("azureMonitorConfiguration"):
     raise SystemExit("Existing environment logging is enabled; refusing to alter it.")
