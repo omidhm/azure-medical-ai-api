@@ -16,6 +16,7 @@ from urllib.parse import urlparse
 
 import torch
 import torch.nn as nn
+import numpy as np
 from azure.core.exceptions import AzureError
 from azure.identity import ManagedIdentityCredential
 from azure.storage.blob import BlobClient
@@ -251,6 +252,35 @@ def predict(file: UploadFile = File(...)):
             tensor = TF.to_tensor(image).unsqueeze(0)
     except (UnidentifiedImageError, OSError, Image.DecompressionBombError):
         raise HTTPException(400, "Invalid image")
+    return run_inference(tensor)
+
+
+@app.post("/predict/synthetic")
+def predict_synthetic():
+    now = time.monotonic()
+    with app.state.lock:
+        day_requests = [timestamp for timestamp in app.state.requests if now - timestamp < 86400]
+        minute_requests = [timestamp for timestamp in day_requests if now - timestamp < 60]
+        if len(minute_requests) >= 5:
+            raise HTTPException(429, "Synthetic demo request limit reached")
+        if len(day_requests) >= 50:
+            raise HTTPException(429, "Synthetic demo daily request limit reached")
+        app.state.requests = deque(day_requests)
+        app.state.requests.append(now)
+    image = Image.fromarray(
+        np.zeros((224, 224, 3), dtype=np.uint8),
+        mode="RGB",
+    )
+    for y in range(224):
+        shade = int(55 + (200 * y / 223))
+        for x in range(224):
+            distance = ((x - 112) ** 2 + (y - 112) ** 2) ** 0.5
+            image.putpixel((x, y), (shade, shade, max(0, min(255, shade - int(distance)))))
+    tensor = TF.to_tensor(image).unsqueeze(0)
+    return run_inference(tensor)
+
+
+def run_inference(tensor):
     started = time.perf_counter()
     with torch.inference_mode():
         logits = app.state.model(tensor)

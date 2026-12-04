@@ -164,23 +164,66 @@ resetButton.addEventListener('click',()=>{
 });
 
 document.querySelector('#synthetic').addEventListener('click',()=>{
-  const canvas=document.createElement('canvas');
-  canvas.width=224;
-  canvas.height=224;
-  const context=canvas.getContext('2d');
-  const gradient=context.createRadialGradient(112,112,12,112,112,105);
-  gradient.addColorStop(0,'#f1f4f6');
-  gradient.addColorStop(1,'#30343a');
-  context.fillStyle=gradient;
-  context.fillRect(0,0,224,224);
-  canvas.toBlob(blob=>{
-    if(!blob){
-      showError('Unable to create a synthetic sample.');
-      return;
-    }
-    showFile(new File([blob],'synthetic-sample.png',{type:'image/png'}));
-  },'image/png');
+  runSynthetic();
 });
+
+function renderPrediction(data){
+  const probabilities=Object.entries(data.probabilities||{});
+  if(!probabilities.length
+    ||probabilities.some(([,probability])=>!Number.isFinite(Number(probability)))
+    ||!Number.isFinite(Number(data.confidence))
+    ||!Number.isFinite(Number(data.inference_time_ms))){
+    throw new Error('Prediction service returned incomplete results. Please try again.');
+  }
+  document.querySelector('#prediction').textContent=data.predicted_class;
+  document.querySelector('#confidence').textContent='Model probability: '+(Number(data.confidence)*100).toFixed(2)+'%';
+  const bars=document.querySelector('#bars');
+  bars.replaceChildren();
+  probabilities.forEach(([label,probability])=>{
+    const percent=Number(probability)*100;
+    if(!Number.isFinite(percent))return;
+    const row=document.createElement('div');
+    const head=document.createElement('div');
+    const labelText=document.createElement('span');
+    const valueText=document.createElement('span');
+    const track=document.createElement('div');
+    const fill=document.createElement('div');
+    row.className='prob-row';
+    head.className='prob-head';
+    labelText.textContent='Class '+label;
+    valueText.textContent=percent.toFixed(2)+'%';
+    track.className='bar';
+    fill.className='fill';
+    fill.style.width=Math.max(0,Math.min(100,percent))+'%';
+    head.append(labelText,valueText);
+    track.append(fill);
+    row.append(head,track);
+    bars.append(row);
+  });
+  document.querySelector('#time').textContent='Inference time: '+Number(data.inference_time_ms).toFixed(2)+' ms';
+  document.querySelector('#mode').textContent=data.demo?'demo mode':'trained mode';
+  result.style.display='block';
+}
+
+async function runSynthetic(){
+  clearError();
+  loader.style.display='block';
+  result.style.display='none';
+  predictButton.disabled=true;
+  try{
+    const response=await fetch('/predict/synthetic',{method:'POST'});
+    const data=await response.json();
+    if(!response.ok)throw new Error(data.detail||`Synthetic prediction failed (HTTP ${response.status}).`);
+    renderPrediction(data);
+  }catch(error){
+    showError(error instanceof TypeError
+      ?'Unable to reach the prediction service.'
+      :error.message||'Synthetic prediction failed.');
+  }finally{
+    loader.style.display='none';
+    predictButton.disabled=!selectedFile;
+  }
+}
 
 async function runPrediction(){
   clearError();
@@ -265,7 +308,7 @@ async function runPrediction(){
 }
 
 predictButton.addEventListener('click',runPrediction);
-init();
+init().finally(runSynthetic);
 </script>
 </body>
 </html>

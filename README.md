@@ -2,7 +2,7 @@
 
 ## [**Click here to open the live ResNet-18 demo**](https://medical-ai-api.wonderfulrock-f7997bdf.northcentralus.azurecontainerapps.io/)
 
-The live Azure website accepts a synthetic image, requires an authorized API key, and displays the predicted class, all five probabilities, and inference time. The deployed model reports **`demo=false`** and uses the **trained ResNet-18 Fold 1** model.
+The live Azure website automatically runs a synthetic image through the **trained ResNet-18 Fold 1** model and displays the predicted class, all five probabilities, and inference time. No API key is required for this synthetic demonstration. Uploaded-image inference remains API-key protected.
 
 > The live demo is for authorized research/interview use only. Do not upload patient images or confidential data.
 

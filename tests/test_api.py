@@ -135,6 +135,16 @@ def test_invalid_and_unauthorized():
         assert client.post("/predict", headers=headers, files={"file": ("test.txt", b"hello", "text/plain")}).status_code == 415
 
 
+def test_synthetic_public_demo_needs_no_api_key():
+    with TestClient(app) as client:
+        result = client.post("/predict/synthetic")
+        assert result.status_code == 200
+        body = result.json()
+        assert set(body["probabilities"]) == {"1", "2", "3", "4", "5"}
+        assert body["predicted_class"] in body["probabilities"]
+        assert body["inference_time_ms"] >= 0
+
+
 def test_upload_too_large():
     with TestClient(app) as client:
         oversized = b"x" * (5 * 1024 * 1024 + 1)
