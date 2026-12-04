@@ -1,6 +1,7 @@
 import hashlib
 import io
 import os
+import sqlite3
 import time
 from unittest.mock import patch
 import time
@@ -27,6 +28,11 @@ def image_bytes(color="white"):
 
 
 headers = {"X-API-Key": os.environ["API_KEY"]}
+
+
+@pytest.fixture(autouse=True)
+def public_usage_db(monkeypatch, tmp_path):
+    monkeypatch.setenv("PUBLIC_USAGE_DB", str(tmp_path / "prediction_usage.sqlite3"))
 
 
 def test_health_and_root():
@@ -143,6 +149,42 @@ def test_synthetic_public_demo_needs_no_api_key():
         assert set(body["probabilities"]) == {"1", "2", "3", "4", "5"}
         assert body["predicted_class"] in body["probabilities"]
         assert body["inference_time_ms"] >= 0
+
+
+def test_synthetic_rate_limit_persists_across_app_restarts(monkeypatch, tmp_path):
+    usage_db = tmp_path / "persistent-usage.sqlite3"
+    monkeypatch.setenv("PUBLIC_USAGE_DB", str(usage_db))
+    with TestClient(app) as client:
+        for _ in range(5):
+            assert client.post("/predict/synthetic").status_code == 200
+
+    with TestClient(app) as client:
+        response = client.post("/predict/synthetic")
+        assert response.status_code == 429
+        assert "limit" in response.json()["detail"].lower()
+
+
+def test_synthetic_rate_limit_enforces_persistent_daily_cap(monkeypatch, tmp_path):
+    usage_db = tmp_path / "daily-usage.sqlite3"
+    monkeypatch.setenv("PUBLIC_USAGE_DB", str(usage_db))
+    with TestClient(app) as client:
+        now = time.time()
+        with sqlite3.connect(usage_db) as db:
+            db.executemany(
+                "INSERT INTO prediction_usage(requested_at, scope) VALUES (?, ?)",
+                [(now - index * 61, "standard") for index in range(50)],
+            )
+        response = client.post("/predict/synthetic")
+        assert response.status_code == 429
+        assert "daily" in response.json()["detail"].lower()
+
+
+def test_trained_mode_requires_persistent_usage_database(monkeypatch):
+    monkeypatch.setenv("MODEL_MODE", "trained")
+    monkeypatch.delenv("PUBLIC_USAGE_DB", raising=False)
+    with pytest.raises(RuntimeError, match="PUBLIC_USAGE_DB"):
+        with TestClient(app):
+            pass
 
 
 def test_upload_too_large():

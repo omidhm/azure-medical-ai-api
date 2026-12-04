@@ -5,6 +5,7 @@
 The live Azure website automatically runs a synthetic image through the **trained ResNet-18 Fold 1** model and displays the predicted class, all five probabilities, and inference time. No API key is required for this synthetic demonstration. Uploaded-image inference remains API-key protected.
 
 > The live demo is for authorized research/interview use only. Do not upload patient images or confidential data.
+> The existing Azure ingress is currently IP-allowlisted. Public access should only be enabled after deploying and verifying the persistent request limiter described below.
 
 An end-to-end medical image classification deployment framework built with PyTorch, FastAPI, Docker, GitHub Actions, and Azure Container Apps. It separates a reusable public demonstration from optional private trained-model inference.
 
@@ -101,6 +102,7 @@ curl -H "X-API-Key: $API_KEY" -F file=@/tmp/synthetic.png http://127.0.0.1:8000/
 | `GET /` | No | Interactive website |
 | `GET /health` | No | Model readiness and demo/trained status |
 | `GET /model-info` | No | Non-sensitive model metadata |
+| `POST /predict/synthetic` | No | Synthetic image inference through the configured model |
 | `POST /predict` | API key | Authenticated image inference |
 | `GET /docs` | No | Swagger UI |
 
@@ -122,16 +124,20 @@ The returned values are model probabilities, not clinically validated confidence
 
 ## Security and privacy
 
-- Constant-time API-key comparison and per-process rolling minute/daily limits.
-- HTTPS and IP allowlisting are expected at the Azure ingress.
+- Constant-time API-key comparison for uploaded-image inference.
+- Public synthetic and authenticated inference share durable rolling limits: five requests per minute and 50 total inference requests per 24 hours.
+- In trained Azure mode, `PUBLIC_USAGE_DB` must point to a persistent database file on the existing Azure Files mount. The app refuses to start in trained mode if this setting is missing.
+- The deployment script refuses to update the app unless an existing Azure Files volume is mounted at `/data`; it configures the limiter database as `/data/public_usage.sqlite3`. No new storage resource is created by the script.
+- HTTPS is required. The current Azure deployment remains IP-allowlisted until the new image, persistent database mount, API-key behavior, and inference are verified.
 - Upload limit: 5 MiB and 16 megapixels.
 - Uploaded images are held only in memory and are not stored or logged.
 - Private checkpoints, exported weights, private configuration, datasets, and confidential results are excluded from Git and Docker build contexts.
 - Never commit secrets or patient images.
+- The request quota limits model inference but is not a hard Azure spending cap; budget alerts are notifications, not spending limits.
 
 ## Recruiter interview access
 
-External recruitment access requires institutional authorization and a separate decision to remove the existing per-IP allowlist. When approved, the Azure website will accept HTTPS clients worldwide while continuing to require an API key.
+After the persistent limiter is deployed and verified, the Azure website can accept HTTPS clients worldwide. The site and synthetic endpoint do not require a key; uploaded-image inference continues to require the API key. Keep ingress restricted until the persisted quota, trained-model response, and upload authentication have all been verified.
 
 The interview key is separate from `API_KEY`, is limited to 20 predictions per UTC day, and has a seven-day activation window. Usage is stored in a private SQLite database on an Azure Files share so that scale-to-zero and container restarts do not reset the quota.
 
@@ -163,11 +169,11 @@ docker build -t azure-medical-ai-api:local .
 docker run --rm -p 8000:8000 -e API_KEY="$API_KEY" -e MODEL_MODE=demo azure-medical-ai-api:local
 ```
 
-The public image intentionally starts in demo mode.
+The public image intentionally starts in demo mode. A trained Azure deployment must set `PUBLIC_USAGE_DB` to a persistent mounted path.
 
 ## CI/CD and Azure
 
-GitHub Actions runs tests and builds/publishes the public GHCR image. Azure deployment remains a separately approved operation. Existing infrastructure is reused at 0.5 vCPU, 1 GiB RAM, min 0, max 1, North Central US. Scale-to-zero reduces idle cost, but the in-memory limiter is not a spending cap.
+GitHub Actions runs tests and builds/publishes the public GHCR image. Azure deployment remains a separately approved operation. Existing infrastructure is reused at 0.5 vCPU, 1 GiB RAM, min 0, max 1, North Central US. Scale-to-zero reduces idle cost; the persistent inference quota caps inference requests but is not a hard spending cap.
 
 ```bash
 ./scripts/deploy-azure.sh

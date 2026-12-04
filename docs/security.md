@@ -8,7 +8,13 @@ The public repository and container image are reusable infrastructure only. Priv
 
 ## Authentication
 
-The API requires an API key of at least 32 characters. Azure ingress should additionally use an approved IP allowlist and external HTTPS. The UI prompts for the key at use time and does not embed or persist it.
+Uploaded-image inference at `POST /predict` requires an API key of at least 32 characters. The public website and `POST /predict/synthetic` do not require a key; the synthetic endpoint sends a generated image through the configured inference model. The UI prompts for the key only for uploaded-image inference and does not embed or persist it.
+
+## Rate limits and public access
+
+Synthetic and authenticated inference share a persistent rolling quota of five requests per minute and 50 total inference requests per 24 hours. Counts are stored in SQLite at `PUBLIC_USAGE_DB`. In trained Azure mode this setting is required; point it to the existing persistent Azure Files mount, not the container's temporary filesystem. The Azure deployment helper refuses to update the app if that mount is missing and configures `/data/public_usage.sqlite3`.
+
+The per-process in-memory limiter is not a spending control and resets during scale-to-zero. Do not remove the Azure IP restriction until the new image is running with the persistent database, the synthetic route reports the trained model, and unauthenticated uploaded-image requests return 401. The request quota limits inference calls, but it does not cap all Azure charges or prevent quota exhaustion by a public caller. Azure budget alerts are notifications, not hard spending limits.
 
 ## Upload controls
 

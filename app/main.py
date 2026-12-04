@@ -7,7 +7,6 @@ import secrets
 import sqlite3
 import tempfile
 import time
-from collections import deque
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -29,6 +28,8 @@ from torchvision.transforms import functional as TF
 
 MAX_IMAGE_BYTES = 5 * 1024 * 1024
 MAX_IMAGE_PIXELS = 16_000_000
+PREDICTION_RATE_LIMIT_PER_MINUTE = 5
+PREDICTION_RATE_LIMIT_PER_DAY = 50
 
 
 class DemoModel(nn.Module):
@@ -127,24 +128,44 @@ async def lifespan(app):
         "INTERVIEW_USAGE_DB", "/tmp/interview_usage.sqlite3"
     )
     app.state.interview_usage_lock = Lock()
-    db_directory = os.path.dirname(app.state.interview_usage_db)
-    if db_directory:
-        os.makedirs(db_directory, exist_ok=True)
+    app.state.prediction_usage_db = os.environ.get("PUBLIC_USAGE_DB", "").strip()
+    app.state.prediction_usage_lock = Lock()
+    mode = os.getenv("MODEL_MODE", "demo").strip().lower()
+    if mode not in {"demo", "trained"}:
+        raise RuntimeError("MODEL_MODE must be 'demo' or 'trained'")
+    if mode == "trained" and not app.state.prediction_usage_db:
+        raise RuntimeError(
+            "PUBLIC_USAGE_DB must point to persistent storage when MODEL_MODE=trained"
+        )
+    if not app.state.prediction_usage_db:
+        app.state.prediction_usage_db = app.state.interview_usage_db
+
+    for database_path in {
+        app.state.interview_usage_db,
+        app.state.prediction_usage_db,
+    }:
+        db_directory = os.path.dirname(database_path)
+        if db_directory:
+            os.makedirs(db_directory, exist_ok=True)
     with sqlite3.connect(app.state.interview_usage_db) as db:
         db.execute(
             "CREATE TABLE IF NOT EXISTS interview_usage "
             "(key_hash TEXT NOT NULL, day TEXT NOT NULL, count INTEGER NOT NULL, "
             "PRIMARY KEY (key_hash, day))"
         )
-    app.state.requests = deque()
-    app.state.lock = Lock()
+    with sqlite3.connect(app.state.prediction_usage_db) as db:
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS prediction_usage "
+            "(requested_at REAL NOT NULL, scope TEXT NOT NULL)"
+        )
+        db.execute(
+            "CREATE INDEX IF NOT EXISTS prediction_usage_requested_at "
+            "ON prediction_usage(requested_at)"
+        )
     app.state.labels = parse_labels()
     model_path = os.getenv("MODEL_PATH", "").strip()
     model_blob_url = os.getenv("MODEL_BLOB_URL", "").strip()
     model_blob_sha256 = os.getenv("MODEL_BLOB_SHA256", "").strip()
-    mode = os.getenv("MODEL_MODE", "demo").strip().lower()
-    if mode not in {"demo", "trained"}:
-        raise RuntimeError("MODEL_MODE must be 'demo' or 'trained'")
     if mode == "trained":
         if bool(model_path) == bool(model_blob_url):
             raise RuntimeError("MODEL_MODE=trained requires exactly one of MODEL_PATH or MODEL_BLOB_URL")
@@ -204,6 +225,7 @@ def authorize(x_api_key: str = Header(default="")):
     ):
         if app.state.interview_expiry and int(time.time()) >= app.state.interview_expiry:
             raise HTTPException(403, "Interview API key expired")
+        enforce_prediction_rate_limit(minute_limited=False, scope="interview")
         key_hash = hashlib.sha256(x_api_key.encode()).hexdigest()
         day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
         with app.state.interview_usage_lock:
@@ -223,16 +245,51 @@ def authorize(x_api_key: str = Header(default="")):
         return
     if not secrets.compare_digest(x_api_key, app.state.api_key):
         raise HTTPException(401, "Invalid API key")
-    now = time.monotonic()
-    with app.state.lock:
-        minute_requests = [timestamp for timestamp in app.state.requests if now - timestamp < 60]
-        day_requests = [timestamp for timestamp in app.state.requests if now - timestamp < 86400]
-        app.state.requests = deque(day_requests)
-        if len(minute_requests) >= 5:
-            raise HTTPException(429, "Minute request limit reached")
-        if len(day_requests) >= 50:
-            raise HTTPException(429, "Daily request limit reached")
-        app.state.requests.append(now)
+    enforce_prediction_rate_limit()
+
+
+def enforce_prediction_rate_limit(
+    synthetic: bool = False,
+    minute_limited: bool = True,
+    scope: str = "standard",
+):
+    now = time.time()
+    with app.state.prediction_usage_lock:
+        with sqlite3.connect(app.state.prediction_usage_db, timeout=5) as db:
+            db.execute("PRAGMA busy_timeout = 5000")
+            db.execute("BEGIN IMMEDIATE")
+            db.execute(
+                "DELETE FROM prediction_usage WHERE requested_at < ?",
+                (now - 86400,),
+            )
+            minute_count = 0
+            if minute_limited:
+                minute_count = db.execute(
+                    "SELECT COUNT(*) FROM prediction_usage "
+                    "WHERE requested_at >= ? AND scope = ?",
+                    (now - 60, scope),
+                ).fetchone()[0]
+            day_count = db.execute(
+                "SELECT COUNT(*) FROM prediction_usage"
+            ).fetchone()[0]
+            if minute_count >= PREDICTION_RATE_LIMIT_PER_MINUTE:
+                message = (
+                    "Synthetic demo request limit reached"
+                    if synthetic
+                    else "Minute request limit reached"
+                )
+                raise HTTPException(429, message)
+            if day_count >= PREDICTION_RATE_LIMIT_PER_DAY:
+                message = (
+                    "Synthetic demo daily request limit reached"
+                    if synthetic
+                    else "Daily request limit reached"
+                )
+                raise HTTPException(429, message)
+            db.execute(
+                "INSERT INTO prediction_usage(requested_at, scope) VALUES (?, ?)",
+                (now, scope),
+            )
 
 
 @app.post("/predict", dependencies=[Depends(authorize)])
@@ -257,16 +314,7 @@ def predict(file: UploadFile = File(...)):
 
 @app.post("/predict/synthetic")
 def predict_synthetic():
-    now = time.monotonic()
-    with app.state.lock:
-        day_requests = [timestamp for timestamp in app.state.requests if now - timestamp < 86400]
-        minute_requests = [timestamp for timestamp in day_requests if now - timestamp < 60]
-        if len(minute_requests) >= 5:
-            raise HTTPException(429, "Synthetic demo request limit reached")
-        if len(day_requests) >= 50:
-            raise HTTPException(429, "Synthetic demo daily request limit reached")
-        app.state.requests = deque(day_requests)
-        app.state.requests.append(now)
+    enforce_prediction_rate_limit(synthetic=True)
     image = Image.fromarray(
         np.zeros((224, 224, 3), dtype=np.uint8),
         mode="RGB",

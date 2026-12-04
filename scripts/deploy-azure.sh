@@ -241,6 +241,18 @@ if template.get("scale", {}).get("minReplicas") != 0 or template.get("scale", {}
 resources = containers[0].get("resources", {}) if containers else {}
 if float(resources.get("cpu", 0)) != 0.5 or resources.get("memory") not in {"1Gi", "1.0Gi"}:
     raise SystemExit("Existing app resources are not 0.5 vCPU / 1 GiB; refusing to alter them.")
+azure_file_volumes = {
+    volume.get("name")
+    for volume in template.get("volumes", [])
+    if volume.get("storageType") == "AzureFile"
+}
+mounts = containers[0].get("volumeMounts", []) if containers else []
+if not any(
+    mount.get("mountPath") == "/data"
+    and mount.get("volumeName") in azure_file_volumes
+    for mount in mounts
+):
+    raise SystemExit("Existing Azure Files volume is not mounted at /data; refusing to enable public inference.")
 env = containers[0].get("env", []) if containers else []
 api_key_env = next((item for item in env if item.get("name") == "API_KEY"), None)
 secret_names = {item.get("name") for item in props.get("configuration", {}).get("secrets", [])}
@@ -336,6 +348,7 @@ az containerapp update \
     "MODEL_BLOB_URL=$MODEL_BLOB_URL" \
     "MODEL_BLOB_SHA256=$MODEL_BLOB_SHA256" \
     "AZURE_CLIENT_ID=$USER_ASSIGNED_CLIENT_ID" \
+    PUBLIC_USAGE_DB=/data/public_usage.sqlite3 \
     'MODEL_LABELS=["1","2","3","4","5"]' \
     MODEL_NAME=ResNet-18 \
     MODEL_VERSION=fold_1 \
@@ -368,6 +381,8 @@ if env.get("MODEL_BLOB_SHA256", {}).get("value") != expected_hash:
     raise SystemExit("MODEL_BLOB_SHA256 does not match the verified artifact.")
 if env.get("AZURE_CLIENT_ID", {}).get("value") != expected_client_id:
     raise SystemExit("AZURE_CLIENT_ID does not match the user-assigned identity.")
+if env.get("PUBLIC_USAGE_DB", {}).get("value") != "/data/public_usage.sqlite3":
+    raise SystemExit("PUBLIC_USAGE_DB is not configured on the existing persistent Azure Files mount.")
 if env.get("API_KEY", {}).get("secretRef") is None:
     raise SystemExit("API_KEY secret reference is missing after deployment.")
 identity = app.get("identity") or {}
