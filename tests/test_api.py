@@ -1,14 +1,21 @@
+import hashlib
 import io
 import os
+from unittest.mock import patch
+
+import pytest
+import torch
+import torch.nn as nn
+from fastapi.testclient import TestClient
+from PIL import Image
+
+from app.main import DemoModel, app, load_trained_model_from_blob
 
 os.environ["API_KEY"] = "test-only-key-not-for-production-123456"
 os.environ["MODEL_MODE"] = "demo"
 os.environ.pop("MODEL_PATH", None)
-
-from PIL import Image
-from fastapi.testclient import TestClient
-
-from app.main import app
+os.environ.pop("MODEL_BLOB_URL", None)
+os.environ.pop("MODEL_BLOB_SHA256", None)
 
 
 def image_bytes(color="white"):
@@ -32,6 +39,74 @@ def test_model_info():
         result = client.get("/model-info").json()
         assert result["class_labels"] == ["1", "2", "3", "4", "5"]
         assert result["input"] == {"width": 224, "height": 224, "channels": 3}
+
+
+def test_blob_model_loader_uses_managed_identity_and_checks_digest():
+    url = "https://example.blob.core.windows.net/models/model.pt"
+    module = nn.Sequential(nn.AdaptiveAvgPool2d((1, 1)), nn.Flatten(), nn.Linear(3, 5)).eval()
+    scripted = torch.jit.trace(module, torch.zeros(1, 3, 224, 224))
+    buffer = io.BytesIO()
+    torch.jit.save(scripted, buffer)
+    payload = buffer.getvalue()
+
+    class Downloader:
+        def readinto(self, destination):
+            return destination.write(payload)
+
+    class Client:
+        def download_blob(self):
+            return Downloader()
+
+    with patch("app.main.ManagedIdentityCredential") as credential_factory:
+        with patch("app.main.BlobClient.from_blob_url", return_value=Client()) as blob_factory:
+            model = load_trained_model_from_blob(
+                url, ["1", "2", "3", "4", "5"], hashlib.sha256(payload).hexdigest()
+            )
+
+    credential_factory.assert_called_once_with()
+    credential_factory.return_value.close.assert_called_once_with()
+    blob_factory.assert_called_once_with(url, credential=credential_factory.return_value)
+    assert model.training is False
+    assert model(torch.zeros(1, 3, 224, 224)).shape == (1, 5)
+
+
+def test_blob_model_loader_rejects_digest_mismatch():
+    class Downloader:
+        def readinto(self, destination):
+            return destination.write(b"synthetic model bytes")
+
+    class Client:
+        def download_blob(self):
+            return Downloader()
+
+    with patch("app.main.ManagedIdentityCredential"):
+        with patch("app.main.BlobClient.from_blob_url", return_value=Client()):
+            with pytest.raises(RuntimeError, match="SHA-256 verification"):
+                load_trained_model_from_blob(
+                    "https://example.blob.core.windows.net/models/model.pt",
+                    ["1", "2", "3", "4", "5"],
+                    "0" * 64,
+                )
+
+
+def test_blob_model_loader_rejects_sas_urls():
+    with pytest.raises(RuntimeError, match="without SAS credentials"):
+        load_trained_model_from_blob(
+            "https://example.blob.core.windows.net/models/model.pt?sv=synthetic",
+            ["1", "2", "3", "4", "5"],
+            "0" * 64,
+        )
+
+
+def test_trained_blob_startup_sets_demo_false(monkeypatch):
+    monkeypatch.setenv("API_KEY", "test-only-key-not-for-production-123456")
+    monkeypatch.setenv("MODEL_MODE", "trained")
+    monkeypatch.setenv("MODEL_BLOB_URL", "https://example.blob.core.windows.net/models/model.pt")
+    monkeypatch.setenv("MODEL_BLOB_SHA256", "0" * 64)
+    monkeypatch.delenv("MODEL_PATH", raising=False)
+    monkeypatch.setattr("app.main.load_trained_model_from_blob", lambda *_: DemoModel().eval())
+    with TestClient(app) as client:
+        assert client.get("/health").json()["demo"] is False
 
 
 def test_demo_prediction_and_probabilities():

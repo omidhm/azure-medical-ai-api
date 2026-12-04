@@ -1,15 +1,22 @@
+import hashlib
 import io
 import json
 import os
+import re
 import secrets
+import tempfile
 import time
 from collections import deque
 from contextlib import asynccontextmanager
 from pathlib import Path
 from threading import Lock
+from urllib.parse import urlparse
 
 import torch
 import torch.nn as nn
+from azure.core.exceptions import AzureError
+from azure.identity import ManagedIdentityCredential
+from azure.storage.blob import BlobClient
 from PIL import Image, UnidentifiedImageError
 from fastapi import Depends, FastAPI, File, Header, HTTPException, UploadFile
 from fastapi.responses import HTMLResponse
@@ -67,6 +74,43 @@ def load_trained_model(path, labels):
     return model
 
 
+def load_trained_model_from_blob(blob_url, labels, expected_sha256):
+    parsed_url = urlparse(blob_url)
+    hostname = parsed_url.hostname or ""
+    blob_path = [part for part in parsed_url.path.split("/") if part]
+    if (
+        parsed_url.scheme != "https"
+        or not hostname.endswith(".blob.core.windows.net")
+        or parsed_url.username is not None
+        or parsed_url.password is not None
+        or parsed_url.query
+        or parsed_url.fragment
+        or len(blob_path) < 2
+    ):
+        raise RuntimeError("MODEL_BLOB_URL must be an HTTPS Azure Blob URL without SAS credentials")
+    if not re.fullmatch(r"[a-fA-F0-9]{64}", expected_sha256):
+        raise RuntimeError("MODEL_BLOB_SHA256 must be a 64-character hexadecimal SHA-256 digest")
+
+    credential = ManagedIdentityCredential()
+    try:
+        blob_client = BlobClient.from_blob_url(blob_url, credential=credential)
+        suffix = Path(parsed_url.path).suffix.lower()
+        with tempfile.NamedTemporaryFile(suffix=suffix or ".pt") as model_file:
+            blob_client.download_blob().readinto(model_file)
+            model_file.flush()
+            digest = hashlib.sha256()
+            with open(model_file.name, "rb") as downloaded:
+                for chunk in iter(lambda: downloaded.read(1024 * 1024), b""):
+                    digest.update(chunk)
+            if not secrets.compare_digest(digest.hexdigest(), expected_sha256.lower()):
+                raise RuntimeError("Downloaded Azure Blob model failed SHA-256 verification")
+            return load_trained_model(model_file.name, labels)
+    except AzureError as exc:
+        raise RuntimeError("Unable to download trained model from the configured Azure Blob") from exc
+    finally:
+        credential.close()
+
+
 @asynccontextmanager
 async def lifespan(app):
     app.state.api_key = os.environ.get("API_KEY", "")
@@ -76,17 +120,28 @@ async def lifespan(app):
     app.state.lock = Lock()
     app.state.labels = parse_labels()
     model_path = os.getenv("MODEL_PATH", "").strip()
+    model_blob_url = os.getenv("MODEL_BLOB_URL", "").strip()
+    model_blob_sha256 = os.getenv("MODEL_BLOB_SHA256", "").strip()
     mode = os.getenv("MODEL_MODE", "demo").strip().lower()
     if mode not in {"demo", "trained"}:
         raise RuntimeError("MODEL_MODE must be 'demo' or 'trained'")
     if mode == "trained":
-        if not model_path:
-            raise RuntimeError("MODEL_MODE=trained requires MODEL_PATH")
-        app.state.model = load_trained_model(model_path, app.state.labels)
+        if bool(model_path) == bool(model_blob_url):
+            raise RuntimeError("MODEL_MODE=trained requires exactly one of MODEL_PATH or MODEL_BLOB_URL")
+        if model_blob_url:
+            if not model_blob_sha256:
+                raise RuntimeError("MODEL_BLOB_URL requires MODEL_BLOB_SHA256")
+            app.state.model = load_trained_model_from_blob(
+                model_blob_url, app.state.labels, model_blob_sha256
+            )
+        else:
+            if model_blob_sha256:
+                raise RuntimeError("MODEL_BLOB_SHA256 requires MODEL_BLOB_URL")
+            app.state.model = load_trained_model(model_path, app.state.labels)
         app.state.demo = False
     else:
-        if model_path:
-            raise RuntimeError("MODEL_MODE=demo cannot use MODEL_PATH")
+        if model_path or model_blob_url or model_blob_sha256:
+            raise RuntimeError("MODEL_MODE=demo cannot use trained-model configuration")
         app.state.model = DemoModel().eval()
         app.state.demo = True
     app.state.model_name = os.getenv("MODEL_NAME", "ResNet-18")

@@ -2,42 +2,89 @@
 set -euo pipefail
 
 RESOURCE_GROUP="medical-ai"
-LOCATION="northcentralus"
 ENVIRONMENT="medical-env"
 APP_NAME="medical-ai-api"
 SUBSCRIPTION_NAME="Azure for Students"
-IMAGE="ghcr.io/omidhm/azure-medical-ai-api:main"
-KEY_FILE="${API_KEY_FILE:-$HOME/.config/medical-ai/api-key}"
+IMAGE="${IMAGE:?Set IMAGE to the public GHCR image tagged with its 40-character commit SHA.}"
+MODEL_BLOB_URL="${MODEL_BLOB_URL:?Set MODEL_BLOB_URL to the private HTTPS Blob URL.}"
+MODEL_BLOB_SHA256="${MODEL_BLOB_SHA256:?Set MODEL_BLOB_SHA256 to the validated model digest.}"
+PACKAGE="ghcr.io/omidhm/azure-medical-ai-api"
 
-command -v az >/dev/null || { echo "Azure CLI is required." >&2; exit 1; }
-command -v gh >/dev/null || { echo "GitHub CLI is required to verify the public GHCR image." >&2; exit 1; }
-command -v openssl >/dev/null || { echo "OpenSSL is required." >&2; exit 1; }
+for command_name in az gh python3; do
+  command -v "$command_name" >/dev/null || {
+    printf 'Required command is missing: %s\n' "$command_name" >&2
+    exit 1
+  }
+done
+[[ "$IMAGE" =~ ^${PACKAGE//./\\.}:[0-9a-f]{40}$ ]] || {
+  echo "IMAGE must use the public GHCR package and an immutable 40-character commit tag." >&2
+  exit 1
+}
+
+blob_parts_output="$(python3 - "$MODEL_BLOB_URL" "$MODEL_BLOB_SHA256" <<'PY'
+import re
+import sys
+from urllib.parse import urlparse
+
+url, digest = sys.argv[1:]
+parsed = urlparse(url)
+host = parsed.hostname or ""
+parts = [part for part in parsed.path.split("/") if part]
+if (
+    parsed.scheme != "https"
+    or not host.endswith(".blob.core.windows.net")
+    or parsed.username is not None
+    or parsed.password is not None
+    or parsed.query
+    or parsed.fragment
+    or len(parts) < 2
+    or not re.fullmatch(r"[a-fA-F0-9]{64}", digest)
+):
+    raise SystemExit("MODEL_BLOB_URL or MODEL_BLOB_SHA256 is invalid; SAS URLs are not accepted.")
+account = host.removesuffix(".blob.core.windows.net")
+if not re.fullmatch(r"[a-z0-9]{3,24}", account):
+    raise SystemExit("MODEL_BLOB_URL does not contain a valid Azure Storage account name.")
+print(account)
+print(parts[0])
+PY
+)"
+readarray -t blob_parts <<<"$blob_parts_output"
+STORAGE_ACCOUNT="${blob_parts[0]}"
+MODEL_CONTAINER="${blob_parts[1]}"
+
 az account set --subscription "$SUBSCRIPTION_NAME"
 subscription_name="$(az account show --query name -o tsv)"
-[[ "$subscription_name" == "$SUBSCRIPTION_NAME" ]] || {
-  echo "Refusing to deploy to subscription '$subscription_name'." >&2
+subscription_state="$(az account show --query state -o tsv)"
+[[ "$subscription_name" == "$SUBSCRIPTION_NAME" && "$subscription_state" == "Enabled" ]] || {
+  echo "Refusing deployment outside the enabled Azure for Students subscription." >&2
   exit 1
 }
 
-package_visibility="$(gh api users/omidhm/packages/container/azure-medical-ai-api --jq .visibility 2>/dev/null || true)"
+package_visibility="$(gh api users/omidhm/packages/container/azure-medical-ai-api --jq .visibility)"
 [[ "$package_visibility" == "public" ]] || {
-  echo "The GHCR image package must exist and be public before Azure provisioning." >&2
+  echo "The GHCR package must be public before deployment." >&2
   exit 1
 }
-package_tags="$(gh api --paginate users/omidhm/packages/container/azure-medical-ai-api/versions --jq '.[].metadata.container.tags[]?' 2>/dev/null || true)"
-grep -Fxq "main" <<<"$package_tags" || {
-  echo "The public GHCR package does not have the main image tag; publish it from GitHub Actions first." >&2
+image_tag="${IMAGE##*:}"
+package_tags="$(gh api --paginate users/omidhm/packages/container/azure-medical-ai-api/versions \
+  --jq '.[].metadata.container.tags[]?')"
+grep -Fxq "$image_tag" <<<"$package_tags" || {
+  echo "The immutable IMAGE tag is not present in the public GHCR package." >&2
   exit 1
 }
 
 az group show --name "$RESOURCE_GROUP" --output none
-budgets="$(az consumption budget list --resource-group "$RESOURCE_GROUP" --output json)"
-python3 -c '
-import json, sys
-budgets = json.load(sys.stdin)
-budget = next((b for b in budgets if b.get("name") == "MedicalAI"), None)
+az containerapp show --name "$APP_NAME" --resource-group "$RESOURCE_GROUP" --output none
+
+budget_json="$(az consumption budget list --resource-group "$RESOURCE_GROUP" --output json)"
+BUDGET_JSON="$budget_json" python3 - <<'PY'
+import json
+import os
+
+budgets = json.loads(os.environ["BUDGET_JSON"])
+budget = next((item for item in budgets if item.get("name") == "MedicalAI"), None)
 if budget is None or float(budget.get("amount", 0)) > 10 or budget.get("timeGrain", "").lower() != "monthly":
-    raise SystemExit("Required MedicalAI budget (<= $10/month) is missing or exceeds $10.")
+    raise SystemExit("Required MedicalAI monthly budget (<= $10) is missing or exceeds $10.")
 if not any(
     alert.get("enabled")
     and float(alert.get("threshold", 101)) <= 100
@@ -45,164 +92,220 @@ if not any(
     for alert in budget.get("notifications", {}).values()
 ):
     raise SystemExit("MedicalAI budget has no enabled email alert at or below 100%.")
-' <<<"$budgets"
-
-environment="$(az containerapp env show --name "$ENVIRONMENT" --resource-group "$RESOURCE_GROUP" --output json 2>/dev/null || true)"
-if [[ -z "$environment" ]]; then
-  az containerapp env create \
-    --name "$ENVIRONMENT" \
-    --resource-group "$RESOURCE_GROUP" \
-    --location "$LOCATION" \
-    --logs-destination none \
-    --tags project=azure-medical-ai-api
-else
-  environment_location="$(python3 -c 'import json,sys; print(json.load(sys.stdin).get("location",""))' <<<"$environment")"
-  environment_location="$(printf '%s' "$environment_location" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
-  [[ "$environment_location" == "$LOCATION" ]] || {
-    echo "Existing environment is in '$environment_location', not '$LOCATION'; refusing to modify it." >&2
-    exit 1
-  }
-  logging_disabled="$(python3 -c '
-import json,sys
-config=json.load(sys.stdin).get("properties",{}).get("appLogsConfiguration",{}) or {}
-print(config.get("destination") in (None,"none") and not config.get("logAnalyticsConfiguration") and not config.get("azureMonitorConfiguration"))
-' <<<"$environment")"
-  [[ "$logging_disabled" == "True" ]] || {
-    echo "Existing environment has a log storage destination; refusing to alter a shared environment." >&2
-    exit 1
-  }
-  non_consumption_profiles="$(python3 -c '
-import json,sys
-profiles=json.load(sys.stdin).get("properties",{}).get("workloadProfiles",[]) or []
-print(",".join(p.get("workloadProfileType","") for p in profiles if p.get("workloadProfileType") != "Consumption"))
-' <<<"$environment")"
-  [[ -z "$non_consumption_profiles" ]] || {
-    echo "Existing environment has non-Consumption workload profiles; refusing to deploy." >&2
-    exit 1
-  }
-fi
-
-if [[ ! -s "$KEY_FILE" ]]; then
-  mkdir -p "$(dirname "$KEY_FILE")"
-  chmod 700 "$(dirname "$KEY_FILE")"
-  umask 077
-  openssl rand -hex 32 >"$KEY_FILE"
-fi
-chmod 600 "$KEY_FILE"
-api_key="$(<"$KEY_FILE")"
-[[ "$api_key" =~ ^[a-f0-9]{64}$ ]] || {
-  echo "API key file must contain a 64-character hexadecimal key." >&2
-  exit 1
-}
-
-client_ip="${CLIENT_IPV4:-$(curl -fsS --max-time 10 https://api.ipify.org)}"
-python3 -c 'import ipaddress,sys; ipaddress.IPv4Address(sys.argv[1])' "$client_ip"
-client_cidr="${client_ip}/32"
-
-app_exists=false
-if az containerapp show --name "$APP_NAME" --resource-group "$RESOURCE_GROUP" --output none 2>/dev/null; then
-  app_exists=true
-fi
-
-if [[ "$app_exists" == false ]]; then
-  az containerapp create \
-    --name "$APP_NAME" \
-    --resource-group "$RESOURCE_GROUP" \
-    --environment "$ENVIRONMENT" \
-    --image "$IMAGE" \
-    --cpu 0.5 \
-    --memory 1.0Gi \
-    --min-replicas 0 \
-    --max-replicas 1 \
-    --secrets "api-key=$api_key" \
-    --env-vars API_KEY=secretref:api-key \
-    --tags project=azure-medical-ai-api
-else
-  az containerapp ingress enable \
-    --name "$APP_NAME" \
-    --resource-group "$RESOURCE_GROUP" \
-    --type internal \
-    --target-port 8000 \
-    --allow-insecure false
-  existing_rules="$(az containerapp ingress access-restriction list --name "$APP_NAME" --resource-group "$RESOURCE_GROUP" --output json)"
-  deny_rules="$(python3 -c 'import json,sys; print("\n".join(r["name"] for r in json.load(sys.stdin) if r.get("action","").lower()=="deny"))' <<<"$existing_rules")"
-  while IFS= read -r rule_name; do
-    [[ -n "$rule_name" ]] || continue
-    az containerapp ingress access-restriction remove \
-      --name "$APP_NAME" \
-      --resource-group "$RESOURCE_GROUP" \
-      --rule-name "$rule_name"
-  done <<<"$deny_rules"
-  az containerapp secret set \
-    --name "$APP_NAME" \
-    --resource-group "$RESOURCE_GROUP" \
-    --secrets "api-key=$api_key"
-  az containerapp update \
-    --name "$APP_NAME" \
-    --resource-group "$RESOURCE_GROUP" \
-    --image "$IMAGE" \
-    --cpu 0.5 \
-    --memory 1.0Gi \
-    --min-replicas 0 \
-    --max-replicas 1 \
-    --set-env-vars API_KEY=secretref:api-key
-fi
-unset api_key
-
-az containerapp ingress enable \
-  --name "$APP_NAME" \
-  --resource-group "$RESOURCE_GROUP" \
-  --type internal \
-  --target-port 8000 \
-  --allow-insecure false
-az containerapp ingress access-restriction set \
-  --name "$APP_NAME" \
-  --resource-group "$RESOURCE_GROUP" \
-  --rule-name current-client \
-  --ip-address "$client_cidr" \
-  --action Allow \
-  --description "Deployment client IPv4 allowlist"
-az containerapp ingress enable \
-  --name "$APP_NAME" \
-  --resource-group "$RESOURCE_GROUP" \
-  --type external \
-  --target-port 8000 \
-  --allow-insecure false
-
-environment="$(az containerapp env show --name "$ENVIRONMENT" --resource-group "$RESOURCE_GROUP" --output json)"
-python3 -c '
-import json,sys
-env=json.load(sys.stdin)
-props=env.get("properties",{})
-logs=props.get("appLogsConfiguration",{}) or {}
-if logs.get("destination") not in (None,"none") or logs.get("logAnalyticsConfiguration") or logs.get("azureMonitorConfiguration"):
-    raise SystemExit("Verification failed: environment logging is not disabled.")
-profiles=props.get("workloadProfiles",[]) or []
-if any(p.get("workloadProfileType") != "Consumption" for p in profiles):
-    raise SystemExit("Verification failed: environment has a non-Consumption workload profile.")
-' <<<"$environment"
-
-app_config="$(az containerapp show --name "$APP_NAME" --resource-group "$RESOURCE_GROUP" --output json)"
-python3 - "$client_cidr" "$app_config" <<'PY'
-import json,sys
-app=json.loads(sys.argv[2])
-expected_ip=sys.argv[1]
-props=app.get("properties",{})
-ingress=props.get("configuration",{}).get("ingress",{})
-if ingress.get("external") is not True or ingress.get("targetPort") != 8000 or ingress.get("allowInsecure") is True:
-    raise SystemExit("Verification failed: HTTPS external ingress is misconfigured.")
-rules=ingress.get("ipSecurityRestrictions",[]) or []
-if not any(r.get("action","").lower()=="allow" and r.get("ipAddressRange")==expected_ip for r in rules):
-    raise SystemExit("Verification failed: deployment client IP allow rule is missing.")
-scale=props.get("template",{}).get("scale",{})
-if scale.get("minReplicas") != 0 or scale.get("maxReplicas") != 1:
-    raise SystemExit("Verification failed: replica limits are not 0-1.")
-containers=props.get("template",{}).get("containers",[])
-resources=containers[0].get("resources",{}) if containers else {}
-if float(resources.get("cpu",0)) != 0.5 or resources.get("memory") not in ("1Gi","1.0Gi"):
-    raise SystemExit("Verification failed: container resources are not 0.5 vCPU / 1 GiB.")
 PY
 
-fqdn="$(az containerapp show --name "$APP_NAME" --resource-group "$RESOURCE_GROUP" --query properties.configuration.ingress.fqdn -o tsv)"
-printf 'Deployment configured: https://%s\n' "$fqdn"
-printf 'Allowed client IPv4: %s\nAPI key stored locally at: %s\n' "$client_cidr" "$KEY_FILE"
+environment="$(az containerapp env show --name "$ENVIRONMENT" --resource-group "$RESOURCE_GROUP" --output json)"
+ENVIRONMENT_JSON="$environment" python3 - <<'PY'
+import json
+import os
+
+env = json.loads(os.environ["ENVIRONMENT_JSON"])
+props = env.get("properties", {})
+logs = props.get("appLogsConfiguration", {}) or {}
+if env.get("location", "").lower() != "northcentralus":
+    raise SystemExit("Existing Container Apps environment is not in North Central US.")
+if logs.get("destination") not in (None, "none") or logs.get("logAnalyticsConfiguration") or logs.get("azureMonitorConfiguration"):
+    raise SystemExit("Existing environment logging is enabled; refusing to alter it.")
+profiles = props.get("workloadProfiles", []) or []
+if any(item.get("workloadProfileType") != "Consumption" for item in profiles):
+    raise SystemExit("Existing environment has a non-Consumption workload profile.")
+PY
+
+storage_account="$(az storage account show \
+  --name "$STORAGE_ACCOUNT" \
+  --resource-group "$RESOURCE_GROUP" \
+  --output json)"
+STORAGE_ACCOUNT_JSON="$storage_account" python3 - <<'PY'
+import json
+import os
+
+account = json.loads(os.environ["STORAGE_ACCOUNT_JSON"])
+checks = {
+    "North Central US": account.get("location", "").lower() == "northcentralus",
+    "Standard LRS": account.get("sku", {}).get("name") == "Standard_LRS",
+    "Hot tier": account.get("accessTier") == "Hot",
+    "HTTPS-only": account.get("supportsHttpsTrafficOnly") is True,
+    "TLS 1.2": account.get("minimumTlsVersion") == "TLS1_2",
+    "anonymous access disabled": account.get("allowBlobPublicAccess") is False,
+    "internet-routable endpoint": account.get("publicNetworkAccess") == "Enabled",
+    "StorageV2": account.get("kind") == "StorageV2",
+}
+failed = [name for name, passed in checks.items() if not passed]
+if failed:
+    raise SystemExit("Blob account does not match the approved private-storage design: " + ", ".join(failed))
+PY
+
+container_config="$(az storage container-rm show \
+  --storage-account "$STORAGE_ACCOUNT" \
+  --resource-group "$RESOURCE_GROUP" \
+  --name "$MODEL_CONTAINER" \
+  --output json)"
+CONTAINER_JSON="$container_config" python3 - <<'PY'
+import json
+import os
+
+container = json.loads(os.environ["CONTAINER_JSON"])
+access = (container.get("properties", {}).get("publicAccess") or "None").lower()
+if access not in {"none", "off"}:
+    raise SystemExit("Model Blob container allows anonymous access; refusing deployment.")
+PY
+
+before_app="$(az containerapp show --name "$APP_NAME" --resource-group "$RESOURCE_GROUP" --output json)"
+APP_JSON="$before_app" python3 - <<'PY'
+import json
+import os
+
+app = json.loads(os.environ["APP_JSON"])
+props = app.get("properties", {})
+ingress = props.get("configuration", {}).get("ingress", {})
+template = props.get("template", {})
+containers = template.get("containers", [])
+rules = ingress.get("ipSecurityRestrictions", []) or []
+allows = [rule for rule in rules if rule.get("action", "").lower() == "allow"]
+if ingress.get("external") is not True or ingress.get("targetPort") != 8000 or ingress.get("allowInsecure") is not False:
+    raise SystemExit("Existing HTTPS ingress is not in the expected state; refusing to alter it.")
+if not allows or any(not rule.get("ipAddressRange", "").endswith("/32") for rule in allows):
+    raise SystemExit("Existing ingress does not have the expected narrow IPv4 allowlist; refusing to alter it.")
+if template.get("scale", {}).get("minReplicas") != 0 or template.get("scale", {}).get("maxReplicas") != 1:
+    raise SystemExit("Existing scale limits are not 0-1; refusing to alter them.")
+resources = containers[0].get("resources", {}) if containers else {}
+if float(resources.get("cpu", 0)) != 0.5 or resources.get("memory") not in {"1Gi", "1.0Gi"}:
+    raise SystemExit("Existing app resources are not 0.5 vCPU / 1 GiB; refusing to alter them.")
+env = containers[0].get("env", []) if containers else []
+api_key_env = next((item for item in env if item.get("name") == "API_KEY"), None)
+secret_names = {item.get("name") for item in props.get("configuration", {}).get("secrets", [])}
+if not api_key_env or not api_key_env.get("secretRef") or api_key_env["secretRef"] not in secret_names:
+    raise SystemExit("Existing API_KEY secret reference is missing; refusing to change authentication.")
+if any(item.get("name") == "MODEL_PATH" for item in env):
+    raise SystemExit("Existing MODEL_PATH is set; refusing to replace model configuration implicitly.")
+identity = app.get("identity") or {}
+identity_type = identity.get("type", "")
+if "UserAssigned" in identity_type:
+    raise SystemExit("Existing user-assigned identity requires a separate review.")
+PY
+
+app_contract() {
+  APP_JSON="$1" python3 - <<'PY'
+import json
+import os
+
+app = json.loads(os.environ["APP_JSON"])
+props = app.get("properties", {})
+ingress = props.get("configuration", {}).get("ingress", {})
+template = props.get("template", {})
+containers = template.get("containers", [])
+env = containers[0].get("env", []) if containers else []
+api_key_env = next((item for item in env if item.get("name") == "API_KEY"), {})
+contract = {
+    "ingress": {
+        "external": ingress.get("external"),
+        "targetPort": ingress.get("targetPort"),
+        "allowInsecure": ingress.get("allowInsecure"),
+        "ipSecurityRestrictions": sorted(
+            ingress.get("ipSecurityRestrictions", []) or [],
+            key=lambda rule: rule.get("name", ""),
+        ),
+    },
+    "scale": {
+        "minReplicas": template.get("scale", {}).get("minReplicas"),
+        "maxReplicas": template.get("scale", {}).get("maxReplicas"),
+    },
+    "resources": containers[0].get("resources", {}) if containers else {},
+    "apiKeySecretRef": api_key_env.get("secretRef"),
+}
+print(json.dumps(contract, sort_keys=True, separators=(",", ":")))
+PY
+}
+before_contract="$(app_contract "$before_app")"
+
+if [[ "$(az containerapp show --name "$APP_NAME" --resource-group "$RESOURCE_GROUP" --query identity.type -o tsv)" != *SystemAssigned* ]]; then
+  az containerapp identity assign \
+    --name "$APP_NAME" \
+    --resource-group "$RESOURCE_GROUP" \
+    --system-assigned \
+    --output none
+fi
+
+app_identity="$(az containerapp show --name "$APP_NAME" --resource-group "$RESOURCE_GROUP" --output json)"
+principal_id="$(APP_JSON="$app_identity" python3 - <<'PY'
+import json
+import os
+
+app = json.loads(os.environ["APP_JSON"])
+identity = app.get("identity") or {}
+if "SystemAssigned" not in identity.get("type", ""):
+    raise SystemExit("Container App system-assigned identity is unavailable.")
+print(identity.get("principalId", ""))
+PY
+)"
+[[ "$principal_id" =~ ^[0-9a-fA-F-]{36}$ ]] || {
+  echo "Could not read the Container App managed identity principal ID." >&2
+  exit 1
+}
+storage_id="$(az storage account show --name "$STORAGE_ACCOUNT" --resource-group "$RESOURCE_GROUP" --query id -o tsv)"
+container_scope="${storage_id}/blobServices/default/containers/${MODEL_CONTAINER}"
+reader_assignment="$(az role assignment list \
+  --assignee-object-id "$principal_id" \
+  --scope "$container_scope" \
+  --all \
+  --query "[?roleDefinitionName=='Storage Blob Data Reader'].id | [0]" \
+  --output tsv)"
+if [[ -z "$reader_assignment" || "$reader_assignment" == "None" ]]; then
+  az role assignment create \
+    --assignee-object-id "$principal_id" \
+    --assignee-principal-type ServicePrincipal \
+    --role "Storage Blob Data Reader" \
+    --scope "$container_scope" \
+    --output none
+  sleep 30
+fi
+
+az containerapp update \
+  --name "$APP_NAME" \
+  --resource-group "$RESOURCE_GROUP" \
+  --image "$IMAGE" \
+  --set-env-vars \
+    MODEL_MODE=trained \
+    "MODEL_BLOB_URL=$MODEL_BLOB_URL" \
+    "MODEL_BLOB_SHA256=$MODEL_BLOB_SHA256" \
+    'MODEL_LABELS=["1","2","3","4","5"]' \
+    MODEL_NAME=ResNet-18 \
+    MODEL_VERSION=fold_1 \
+  --output none
+
+after_app="$(az containerapp show --name "$APP_NAME" --resource-group "$RESOURCE_GROUP" --output json)"
+after_contract="$(app_contract "$after_app")"
+[[ "$before_contract" == "$after_contract" ]] || {
+  echo "Post-deployment verification found an ingress, API-key, scale, or resource change; investigate immediately." >&2
+  exit 1
+}
+APP_JSON="$after_app" python3 - "$IMAGE" "$MODEL_BLOB_URL" "$MODEL_BLOB_SHA256" <<'PY'
+import json
+import os
+import sys
+
+app = json.loads(os.environ["APP_JSON"])
+expected_image, expected_url, expected_hash = sys.argv[1:]
+props = app.get("properties", {})
+containers = props.get("template", {}).get("containers", [])
+container = containers[0] if containers else {}
+env = {item.get("name"): item for item in container.get("env", [])}
+if container.get("image") != expected_image:
+    raise SystemExit("Deployed immutable image tag did not match the requested tag.")
+if env.get("MODEL_MODE", {}).get("value") != "trained":
+    raise SystemExit("MODEL_MODE was not set to trained.")
+if env.get("MODEL_BLOB_URL", {}).get("value") != expected_url:
+    raise SystemExit("MODEL_BLOB_URL does not match the requested model source.")
+if env.get("MODEL_BLOB_SHA256", {}).get("value") != expected_hash:
+    raise SystemExit("MODEL_BLOB_SHA256 does not match the verified artifact.")
+if env.get("API_KEY", {}).get("secretRef") is None:
+    raise SystemExit("API_KEY secret reference is missing after deployment.")
+if "SystemAssigned" not in (app.get("identity") or {}).get("type", ""):
+    raise SystemExit("System-assigned identity is missing after deployment.")
+PY
+
+fqdn="$(az containerapp show --name "$APP_NAME" --resource-group "$RESOURCE_GROUP" \
+  --query properties.configuration.ingress.fqdn -o tsv)"
+printf 'Trained-model deployment configured with immutable image %s.\n' "$IMAGE"
+printf 'Existing HTTPS endpoint and ingress allowlist were preserved: https://%s\n' "$fqdn"
+printf 'API_KEY secret value was not read, changed, or rotated.\n'

@@ -111,7 +111,9 @@ GitHub Actions runs tests and builds/publishes the public GHCR image. Azure depl
 ./scripts/stop-azure.sh
 ```
 
-Private trained weights require separate authorization and a private model transfer mechanism. This repository does not transfer or upload trained weights.
+Private trained weights are never committed to this repository or baked into the public Docker image. Authorized Azure transfer is documented separately.
+See [Model Integration](docs/model-integration.md) for private Blob storage and managed-identity configuration.
+The `scripts/provision-model-storage.sh`, `scripts/deploy-azure.sh`, and `scripts/verify-azure.sh` flow is intended for the existing approved Azure deployment; it preserves the app's API-key secret reference, HTTPS ingress, IP allowlist, scale limits, and resource allocation.
 
 ## Adapting the framework
 

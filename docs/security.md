@@ -17,3 +17,5 @@ Only PNG, JPG, and JPEG are accepted. Each upload is limited to 5 MiB and 16 meg
 ## Cloud authorization
 
 Before transferring a trained model to Azure, confirm institutional authorization and applicable research/data policies. Use private Azure storage and managed identity or another approved private mechanism. Do not deploy real patient data until the cloud environment has separately approved that transfer and use.
+
+For Blob-backed models, disable anonymous access and SAS URLs, require HTTPS/TLS, and grant the Container App managed identity only `Storage Blob Data Reader` on the model container. The configured Blob URL is not a credential and is not reported by `/model-info`; the application verifies a configured SHA-256 digest before loading. A public network endpoint is still reachable over the internet, so use a VNet/private endpoint if policy requires network-level isolation.
