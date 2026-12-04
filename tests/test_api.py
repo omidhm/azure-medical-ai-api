@@ -1,7 +1,9 @@
 import hashlib
 import io
 import os
+import time
 from unittest.mock import patch
+import time
 
 import pytest
 import torch
@@ -138,3 +140,77 @@ def test_upload_too_large():
         oversized = b"x" * (5 * 1024 * 1024 + 1)
         response = client.post("/predict", headers=headers, files={"file": ("large.png", oversized, "image/png")})
         assert response.status_code == 413
+
+
+def test_interview_key_has_twenty_predictions_per_day(monkeypatch, tmp_path):
+    monkeypatch.setenv("INTERVIEW_API_KEY", "interview-test-key-not-for-production-123456")
+    monkeypatch.setenv("INTERVIEW_KEY_EXPIRY", str(int(time.time()) + 86400))
+    monkeypatch.setenv("INTERVIEW_USAGE_DB", str(tmp_path / "interview.sqlite3"))
+    interview_headers = {"X-API-Key": "interview-test-key-not-for-production-123456"}
+    with TestClient(app) as client:
+        for _ in range(20):
+            result = client.post(
+                "/predict",
+                headers=interview_headers,
+                files={"file": ("test.png", image_bytes(), "image/png")},
+            )
+            assert result.status_code == 200
+        exhausted = client.post(
+            "/predict",
+            headers=interview_headers,
+            files={"file": ("test.png", image_bytes(), "image/png")},
+        )
+        assert exhausted.status_code == 429
+        assert "exhausted" in exhausted.json()["detail"].lower()
+
+
+def test_interview_key_expired(monkeypatch, tmp_path):
+    monkeypatch.setenv("INTERVIEW_API_KEY", "interview-test-key-not-for-production-123456")
+    monkeypatch.setenv("INTERVIEW_KEY_EXPIRY", str(int(time.time()) - 1))
+    monkeypatch.setenv("INTERVIEW_USAGE_DB", str(tmp_path / "interview-expired.sqlite3"))
+    interview_headers = {"X-API-Key": "interview-test-key-not-for-production-123456"}
+    with TestClient(app) as client:
+        result = client.post(
+            "/predict",
+            headers=interview_headers,
+            files={"file": ("test.png", image_bytes(), "image/png")},
+        )
+        assert result.status_code == 403
+        assert "expired" in result.json()["detail"].lower()
+
+
+def test_interview_key_has_twenty_day_limit(monkeypatch, tmp_path):
+    monkeypatch.setenv("INTERVIEW_API_KEY", "interview-test-key-not-for-production-123456")
+    monkeypatch.setenv("INTERVIEW_KEY_EXPIRY", str(int(time.time()) + 86400))
+    monkeypatch.setenv("INTERVIEW_USAGE_DB", str(tmp_path / "interview.sqlite3"))
+    interview_headers = {"X-API-Key": "interview-test-key-not-for-production-123456"}
+    with TestClient(app) as client:
+        for _ in range(20):
+            result = client.post(
+                "/predict",
+                headers=interview_headers,
+                files={"file": ("test.png", image_bytes(), "image/png")},
+            )
+            assert result.status_code == 200
+        exhausted = client.post(
+            "/predict",
+            headers=interview_headers,
+            files={"file": ("test.png", image_bytes(), "image/png")},
+        )
+        assert exhausted.status_code == 429
+        assert "exhausted" in exhausted.json()["detail"].lower()
+
+
+def test_interview_key_expired(monkeypatch, tmp_path):
+    monkeypatch.setenv("INTERVIEW_API_KEY", "interview-test-key-not-for-production-123456")
+    monkeypatch.setenv("INTERVIEW_KEY_EXPIRY", str(int(time.time()) - 1))
+    monkeypatch.setenv("INTERVIEW_USAGE_DB", str(tmp_path / "interview-expired.sqlite3"))
+    interview_headers = {"X-API-Key": "interview-test-key-not-for-production-123456"}
+    with TestClient(app) as client:
+        result = client.post(
+            "/predict",
+            headers=interview_headers,
+            files={"file": ("test.png", image_bytes(), "image/png")},
+        )
+        assert result.status_code == 403
+        assert "expired" in result.json()["detail"].lower()

@@ -4,10 +4,12 @@ import json
 import os
 import re
 import secrets
+import sqlite3
 import tempfile
 import time
 from collections import deque
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 from threading import Lock
 from urllib.parse import urlparse
@@ -117,6 +119,22 @@ async def lifespan(app):
     app.state.api_key = os.environ.get("API_KEY", "")
     if len(app.state.api_key) < 32:
         raise RuntimeError("API_KEY must contain at least 32 characters")
+    app.state.interview_key = os.environ.get("INTERVIEW_API_KEY", "")
+    expiry_text = os.environ.get("INTERVIEW_KEY_EXPIRY", "").strip()
+    app.state.interview_expiry = int(expiry_text) if expiry_text.isdigit() else 0
+    app.state.interview_usage_db = os.environ.get(
+        "INTERVIEW_USAGE_DB", "/tmp/interview_usage.sqlite3"
+    )
+    app.state.interview_usage_lock = Lock()
+    db_directory = os.path.dirname(app.state.interview_usage_db)
+    if db_directory:
+        os.makedirs(db_directory, exist_ok=True)
+    with sqlite3.connect(app.state.interview_usage_db) as db:
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS interview_usage "
+            "(key_hash TEXT NOT NULL, day TEXT NOT NULL, count INTEGER NOT NULL, "
+            "PRIMARY KEY (key_hash, day))"
+        )
     app.state.requests = deque()
     app.state.lock = Lock()
     app.state.labels = parse_labels()
@@ -180,8 +198,30 @@ def model_info():
 
 
 def authorize(x_api_key: str = Header(default="")):
+    if app.state.interview_key and secrets.compare_digest(
+        x_api_key, app.state.interview_key
+    ):
+        if app.state.interview_expiry and int(time.time()) >= app.state.interview_expiry:
+            raise HTTPException(403, "Interview API key expired")
+        key_hash = hashlib.sha256(x_api_key.encode()).hexdigest()
+        day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        with app.state.interview_usage_lock:
+            with sqlite3.connect(app.state.interview_usage_db) as db:
+                row = db.execute(
+                    "SELECT count FROM interview_usage WHERE key_hash=? AND day=?",
+                    (key_hash, day),
+                ).fetchone()
+                count = row[0] if row else 0
+                if count >= 20:
+                    raise HTTPException(429, "Interview API key exhausted for today")
+                db.execute(
+                    "INSERT INTO interview_usage(key_hash, day, count) VALUES (?, ?, 1) "
+                    "ON CONFLICT(key_hash, day) DO UPDATE SET count=count+1",
+                    (key_hash, day),
+                )
+        return
     if not secrets.compare_digest(x_api_key, app.state.api_key):
-        raise HTTPException(401, "Unauthorized")
+        raise HTTPException(401, "Invalid API key")
     now = time.monotonic()
     with app.state.lock:
         minute_requests = [timestamp for timestamp in app.state.requests if now - timestamp < 60]

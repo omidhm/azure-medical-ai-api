@@ -23,7 +23,7 @@
 <header><span class="badge">RESEARCH USE ONLY</span><h1>Medical AI — Skeletal Maturation Classification</h1><p>Upload an image for prediction with ResNet-18. Model probabilities are uncalibrated indicators, not clinically validated confidence.</p></header>
 <main>
 <section class="card"><div id="drop" class="drop"><div id="prompt"><strong>Drop an image here</strong><br><br>or click to browse<br><small>PNG, JPG, JPEG · maximum 5 MiB</small></div><img id="preview" alt="Uploaded preview"></div>
-<input id="file" type="file" accept="image/png,image/jpeg,.png,.jpg,.jpeg" hidden><div class="actions"><button id="predict" class="primary" type="button" disabled>Run Prediction</button><button id="reset" class="secondary" type="button">Reset</button></div>
+<input id="file" type="file" accept="image/png,image/jpeg,.png,.jpg,.jpeg" hidden><div class="actions"><button id="predict" class="primary" type="button" disabled>Run Prediction</button><button id="synthetic" class="secondary" type="button">Use Synthetic Sample</button><button id="reset" class="secondary" type="button">Reset</button></div>
 <div id="keybox"><div class="keyrow"><input id="apikey" type="password" autocomplete="off" placeholder="Authorized API key"><button id="savekey" class="secondary" type="button">Use Key</button></div></div><p id="keystatus" role="status" aria-live="polite"></p><div id="loader" class="loader" role="status" aria-live="polite"><span class="spinner" aria-hidden="true"></span>Running inference…</div><div id="error" role="alert" aria-live="assertive"></div></section>
 <section class="card"><div class="meta"><span id="model">ResNet-18</span><span id="version">fold_1</span><span id="mode">mode unavailable</span></div><div id="result" aria-live="polite"><div>Predicted skeletal maturation class</div><div id="prediction" class="prediction"></div><div id="confidence"></div><div id="bars"></div><div id="time"></div></div></section>
 </main>
@@ -161,6 +161,25 @@ resetButton.addEventListener('click',()=>{
   loader.style.display='none';
   result.style.display='none';
   clearError();
+});
+
+document.querySelector('#synthetic').addEventListener('click',()=>{
+  const canvas=document.createElement('canvas');
+  canvas.width=224;
+  canvas.height=224;
+  const context=canvas.getContext('2d');
+  const gradient=context.createRadialGradient(112,112,12,112,112,105);
+  gradient.addColorStop(0,'#f1f4f6');
+  gradient.addColorStop(1,'#30343a');
+  context.fillStyle=gradient;
+  context.fillRect(0,0,224,224);
+  canvas.toBlob(blob=>{
+    if(!blob){
+      showError('Unable to create a synthetic sample.');
+      return;
+    }
+    showFile(new File([blob],'synthetic-sample.png',{type:'image/png'}));
+  },'image/png');
 });
 
 async function runPrediction(){

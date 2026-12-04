@@ -91,6 +91,33 @@ The returned values are model probabilities, not clinically validated confidence
 - Private checkpoints, exported weights, private configuration, datasets, and confidential results are excluded from Git and Docker build contexts.
 - Never commit secrets or patient images.
 
+## Recruiter interview access
+
+External recruitment access requires institutional authorization and a separate decision to remove the existing per-IP allowlist. When approved, the Azure website will accept HTTPS clients worldwide while continuing to require an API key.
+
+The interview key is separate from `API_KEY`, is limited to 20 predictions per UTC day, and has a seven-day activation window. Usage is stored in a private SQLite database on an Azure Files share so that scale-to-zero and container restarts do not reset the quota.
+
+```bash
+./scripts/interview-key.sh activate
+./scripts/interview-key.sh renew
+./scripts/interview-key.sh rotate
+./scripts/interview-key.sh revoke
+./scripts/interview-key.sh status
+```
+
+The scripts generate or update the key only under `~/.config/medical-ai/` with owner-only permissions and in an Azure Container Apps secret. They never print the key. To retrieve the personal key privately:
+
+```bash
+mkdir -p ~/.config/medical-ai
+chmod 700 ~/.config/medical-ai
+az containerapp secret show -n medical-ai-api -g medical-ai \
+  --secret-name api-key --query value -o tsv > ~/.config/medical-ai/api-key
+chmod 600 ~/.config/medical-ai/api-key
+unset API_KEY
+```
+
+Do not paste the value into chat, source control, shell history, or application logs.
+
 ## Docker
 
 ```bash
