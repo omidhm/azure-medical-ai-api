@@ -1,5 +1,11 @@
 # Azure Medical AI API
 
+## [**Click here to open the live ResNet-18 demo**](https://medical-ai-api.wonderfulrock-f7997bdf.northcentralus.azurecontainerapps.io/)
+
+The live Azure website accepts a synthetic image, requires an authorized API key, and displays the predicted class, all five probabilities, and inference time. The deployed model reports **`demo=false`** and uses the **trained ResNet-18 Fold 1** model.
+
+> The live demo is for authorized research/interview use only. Do not upload patient images or confidential data.
+
 An end-to-end medical image classification deployment framework built with PyTorch, FastAPI, Docker, GitHub Actions, and Azure Container Apps. It separates a reusable public demonstration from optional private trained-model inference.
 
 **Research use only.** This project does not provide clinically validated predictions and must not be used for diagnosis or patient care.
