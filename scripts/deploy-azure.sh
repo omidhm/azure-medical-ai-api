@@ -10,7 +10,7 @@ MODEL_BLOB_URL="${MODEL_BLOB_URL:?Set MODEL_BLOB_URL to the private HTTPS Blob U
 MODEL_BLOB_SHA256="${MODEL_BLOB_SHA256:?Set MODEL_BLOB_SHA256 to the validated model digest.}"
 PACKAGE="ghcr.io/omidhm/azure-medical-ai-api"
 
-for command_name in az gh python3; do
+for command_name in az python3; do
   command -v "$command_name" >/dev/null || {
     printf 'Required command is missing: %s\n' "$command_name" >&2
     exit 1
@@ -60,18 +60,50 @@ subscription_state="$(az account show --query state -o tsv)"
   exit 1
 }
 
-package_visibility="$(gh api users/omidhm/packages/container/azure-medical-ai-api --jq .visibility)"
-[[ "$package_visibility" == "public" ]] || {
-  echo "The GHCR package must be public before deployment." >&2
-  exit 1
-}
 image_tag="${IMAGE##*:}"
-package_tags="$(gh api --paginate users/omidhm/packages/container/azure-medical-ai-api/versions \
-  --jq '.[].metadata.container.tags[]?')"
-grep -Fxq "$image_tag" <<<"$package_tags" || {
-  echo "The immutable IMAGE tag is not present in the public GHCR package." >&2
-  exit 1
-}
+python3 - "$image_tag" <<'PY'
+import json
+import re
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+
+image = "omidhm/azure-medical-ai-api"
+tag = sys.argv[1]
+token_url = "https://ghcr.io/token?" + urllib.parse.urlencode({
+    "service": "ghcr.io",
+    "scope": f"repository:{image}:pull",
+})
+try:
+    with urllib.request.urlopen(token_url, timeout=20) as response:
+        token = json.load(response).get("token")
+except urllib.error.HTTPError as error:
+    raise SystemExit(f"Could not request an anonymous GHCR pull token (HTTP {error.code}).")
+if not token:
+    raise SystemExit("GHCR did not issue an anonymous pull token for the public image.")
+
+request = urllib.request.Request(
+    f"https://ghcr.io/v2/{image}/manifests/{tag}",
+    headers={
+        "Accept": ", ".join((
+            "application/vnd.oci.image.index.v1+json",
+            "application/vnd.docker.distribution.manifest.list.v2+json",
+            "application/vnd.oci.image.manifest.v1+json",
+            "application/vnd.docker.distribution.manifest.v2+json",
+        )),
+        "Authorization": f"Bearer {token}",
+    },
+)
+try:
+    with urllib.request.urlopen(request, timeout=30) as response:
+        digest = response.headers.get("Docker-Content-Digest", "")
+        if response.status != 200 or not re.fullmatch(r"sha256:[a-f0-9]{64}", digest):
+            raise SystemExit("GHCR returned an invalid image manifest response.")
+except urllib.error.HTTPError as error:
+    raise SystemExit(f"Immutable GHCR image tag could not be pulled anonymously (HTTP {error.code}).")
+print(f"Verified public GHCR image manifest: {digest}")
+PY
 
 az group show --name "$RESOURCE_GROUP" --output none
 az containerapp show --name "$APP_NAME" --resource-group "$RESOURCE_GROUP" --output none

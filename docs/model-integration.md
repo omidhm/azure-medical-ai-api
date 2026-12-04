@@ -37,7 +37,7 @@ The storage endpoint may be internet-routable while the blob remains private thr
 
 The Azure scripts are deliberately scoped to the existing `medical-ai-api` app and `medical-env` environment. After the immutable public GHCR image has passed CI:
 
-1. Authenticate with Azure CLI and GitHub CLI. Set `STORAGE_ACCOUNT` to an available 3-24 character lowercase alphanumeric name if the documented default is unavailable.
+1. Authenticate with Azure CLI. The deploy script verifies the public immutable GHCR tag anonymously and requires no additional GitHub OAuth scope. Set `STORAGE_ACCOUNT` to an available 3-24 character lowercase alphanumeric name if the documented default is unavailable.
 2. Set `MODEL_FILE` to the validated private TorchScript `.pt` artifact and run `scripts/provision-model-storage.sh`. It transfers only that `.pt` artifact (never the raw `.pth` checkpoint), stores its SHA-256 as Blob metadata, and removes any temporary container-scoped upload role after transfer.
 3. Use the script's `MODEL_BLOB_URL` and `MODEL_BLOB_SHA256` output with `IMAGE=ghcr.io/omidhm/azure-medical-ai-api:<40-character-commit-sha>` when running `scripts/deploy-azure.sh`.
 4. Set `API_KEY_FILE` to the existing private API-key file and run `scripts/verify-azure.sh` for health, trained-mode metadata, API-key behavior, and one synthetic-image inference.
