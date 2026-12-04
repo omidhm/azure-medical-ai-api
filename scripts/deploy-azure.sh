@@ -124,7 +124,7 @@ checks = {
     "North Central US": account.get("location", "").lower() == "northcentralus",
     "Standard LRS": account.get("sku", {}).get("name") == "Standard_LRS",
     "Hot tier": account.get("accessTier") == "Hot",
-    "HTTPS-only": account.get("supportsHttpsTrafficOnly") is True,
+    "HTTPS-only": account.get("enableHttpsTrafficOnly") is True,
     "TLS 1.2": account.get("minimumTlsVersion") == "TLS1_2",
     "anonymous access disabled": account.get("allowBlobPublicAccess") is False,
     "internet-routable endpoint": account.get("publicNetworkAccess") == "Enabled",

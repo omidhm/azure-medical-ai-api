@@ -116,7 +116,7 @@ checks = {
     "location": account.get("location", "").lower() == expected_location,
     "Standard_LRS": account.get("sku", {}).get("name") == "Standard_LRS",
     "Hot": account.get("accessTier") == "Hot",
-    "HTTPS only": account.get("supportsHttpsTrafficOnly") is True,
+    "HTTPS only": account.get("enableHttpsTrafficOnly") is True,
     "TLS 1.2": account.get("minimumTlsVersion") == "TLS1_2",
     "anonymous blob access disabled": account.get("allowBlobPublicAccess") is False,
     "internet-routable endpoint": account.get("publicNetworkAccess") == "Enabled",
@@ -168,8 +168,6 @@ user_object_id="$(az ad signed-in-user show --query id -o tsv)"
 assignments="$(az role assignment list \
   --assignee-object-id "$user_object_id" \
   --scope "$container_scope" \
-  --all \
-  --include-inherited \
   --fill-role-definition-name true \
   --output json)"
 has_upload_role="$(ASSIGNMENTS_JSON="$assignments" python3 - "$container_scope" <<'PY'
@@ -187,9 +185,16 @@ print("true" if any(
 PY
 )"
 temporary_role_id=""
+verification_file=""
 cleanup_upload_role() {
   status=$?
-  trap - EXIT
+  trap - EXIT HUP INT TERM
+  if [[ -n "$verification_file" && -e "$verification_file" ]]; then
+    if ! rm -f -- "$verification_file"; then
+      echo "Could not remove the temporary Blob verification file." >&2
+      status=1
+    fi
+  fi
   if [[ -n "$temporary_role_id" ]]; then
     if ! az role assignment delete --ids "$temporary_role_id" --output none; then
       printf 'Upload finished, but temporary Blob upload role removal failed; remove assignment %s.\n' \
@@ -199,6 +204,10 @@ cleanup_upload_role() {
   fi
   exit "$status"
 }
+trap cleanup_upload_role EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 if [[ "$has_upload_role" == "false" ]]; then
   temporary_role_id="$(az role assignment create \
     --assignee-object-id "$user_object_id" \
@@ -207,10 +216,6 @@ if [[ "$has_upload_role" == "false" ]]; then
     --scope "$container_scope" \
     --query id \
     --output tsv)"
-  trap cleanup_upload_role EXIT
-  trap 'exit 129' HUP
-  trap 'exit 130' INT
-  trap 'exit 143' TERM
   [[ -n "$temporary_role_id" ]] || {
     echo "Could not grant temporary container-scoped upload permission." >&2
     exit 1
@@ -274,6 +279,23 @@ if metadata.get("sha256", "").lower() != expected_hash:
 if blob.get("properties", {}).get("contentLength") != expected_size:
     raise SystemExit("Uploaded Blob size verification failed.")
 PY
+
+verification_file="$(mktemp)"
+az storage blob download \
+  --account-name "$STORAGE_ACCOUNT" \
+  --container-name "$MODEL_CONTAINER" \
+  --name "$MODEL_BLOB_NAME" \
+  --file "$verification_file" \
+  --auth-mode login \
+  --overwrite true \
+  --only-show-errors \
+  --output none
+downloaded_sha256="$(sha256sum "$verification_file" | cut -d ' ' -f 1)"
+downloaded_size="$(stat -c '%s' "$verification_file")"
+[[ "$downloaded_sha256" == "$model_sha256" && "$downloaded_size" == "$model_size" ]] || {
+  echo "Downloaded Blob content did not match the source model's size and SHA-256." >&2
+  exit 1
+}
 
 printf 'Private model transfer verified.\n'
 printf 'Storage account: %s\nContainer: %s\nBlob: %s\n' "$STORAGE_ACCOUNT" "$MODEL_CONTAINER" "$MODEL_BLOB_NAME"
