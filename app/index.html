@@ -3,31 +3,119 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>Medical AI — Skeletal Maturation Classification</title>
+  <meta name="description" content="A research prototype for spheno-occipital synchondrosis skeletal maturation staging.">
+  <title>SOS Maturation Research | Skeletal Imaging AI</title>
   <style>
-    :root{--navy:#102a43;--blue:#1769aa;--cyan:#37a7a7;--paper:#f4f7fb;--line:#dbe5ef}
-    *{box-sizing:border-box}body{margin:0;font-family:Inter,Segoe UI,sans-serif;background:linear-gradient(135deg,#eef5fb,#f8fbfd);color:var(--navy)}
-    header{padding:28px 24px 18px;text-align:center}.badge{display:inline-block;padding:6px 10px;border-radius:999px;background:#dff3f1;color:#16706e;font-weight:700;font-size:12px}
-    h1{margin:12px 0 8px;font-size:clamp(24px,4vw,38px)}header p{max-width:680px;margin:auto;color:#526777}
-    main{max-width:1100px;margin:0 auto;padding:20px;display:grid;grid-template-columns:minmax(280px,1fr) minmax(300px,1fr);gap:20px}.card{background:white;border:1px solid var(--line);border-radius:18px;padding:20px;box-shadow:0 12px 35px rgba(16,42,67,.08)}
-    .drop{border:2px dashed #92aec4;border-radius:14px;min-height:260px;display:flex;align-items:center;justify-content:center;text-align:center;cursor:pointer;background:#fafcff;padding:16px}.drop.drag{background:#edf8f7;border-color:var(--cyan)}#preview{display:none;width:100%;max-height:300px;object-fit:contain;border-radius:10px}
-    .actions{display:flex;gap:10px;margin-top:14px}button{border:0;border-radius:9px;padding:12px 16px;font-weight:700;cursor:pointer}button.primary{background:var(--blue);color:white}button.secondary{background:#e8eef4;color:var(--navy)}button:disabled{opacity:.55;cursor:not-allowed}
-    .meta{display:flex;justify-content:space-between;color:#647789;font-size:13px;margin:8px 0 16px}#result{display:none}.prediction{font-size:27px;font-weight:800;color:var(--blue)}.prob-row{margin:12px 0}.prob-head{display:flex;justify-content:space-between;font-size:14px;margin-bottom:5px}.bar{height:10px;background:#edf2f7;border-radius:999px;overflow:hidden}.fill{height:100%;background:linear-gradient(90deg,var(--cyan),var(--blue))}
-    #error{display:none;color:#9b1c1c;background:#fff0f0;border:1px solid #f3cccc;padding:10px;border-radius:8px;margin-top:12px}footer{text-align:center;color:#65788a;padding:12px 20px 28px;font-size:13px}footer a{color:var(--blue);margin:0 8px}.loader{display:none;margin:10px 0;color:var(--blue)}
-    .spinner{display:inline-block;width:14px;height:14px;border:2px solid #b8d5ea;border-right-color:var(--blue);border-radius:50%;animation:spin .7s linear infinite;vertical-align:-2px;margin-right:8px}@keyframes spin{to{transform:rotate(360deg)}}
-    #keybox{display:none;margin-top:12px}.keyrow{display:flex;gap:8px}.keyrow input{flex:1;padding:10px;border:1px solid var(--line);border-radius:8px}#keystatus{color:#16706e;font-size:13px;margin:8px 0 0}
-    @media(max-width:780px){main{grid-template-columns:1fr}.drop{min-height:220px}}
+    :root{--ink:#12263a;--muted:#526778;--blue:#145da0;--blue-dark:#0d3f70;--teal:#167d79;--mist:#edf4f8;--line:#d8e3ec;--paper:#fff;--red:#9b2c2c}
+    *{box-sizing:border-box}html{scroll-behavior:smooth}body{margin:0;font-family:Inter,"Segoe UI",Arial,sans-serif;background:#f7fafc;color:var(--ink);line-height:1.6}
+    a{color:var(--blue)}a:focus-visible,button:focus-visible,input:focus-visible,[tabindex]:focus-visible{outline:3px solid #f2b84b;outline-offset:3px}
+    .container{width:min(1120px,calc(100% - 40px));margin:auto}.topbar{height:4px;background:linear-gradient(90deg,var(--blue),var(--teal))}
+    nav{height:72px;display:flex;align-items:center;justify-content:space-between}.brand{font-weight:800;text-decoration:none;color:var(--ink);letter-spacing:-.02em}.navlinks{display:flex;gap:22px}.navlinks a{text-decoration:none;font-size:14px;font-weight:700}
+    .hero{padding:54px 0 40px}.hero-grid{display:grid;grid-template-columns:1.25fr .75fr;gap:42px;align-items:center}.eyebrow{color:var(--teal);font-size:13px;font-weight:800;text-transform:uppercase;letter-spacing:.12em}
+    h1,h2,h3,p{margin-top:0}h1{font-size:clamp(38px,6vw,68px);line-height:1.02;letter-spacing:-.045em;margin:12px 0 20px}h2{font-size:32px;letter-spacing:-.025em}h3{font-size:18px}.hero-copy{max-width:650px;font-size:18px;color:var(--muted)}
+    .research-notice{border-left:4px solid #c58a16;background:#fff8e8;border-radius:8px;padding:14px 16px;color:#5b4a26;font-size:14px}.hero-art{min-height:280px;border-radius:24px;border:1px solid var(--line);background:radial-gradient(circle at 70% 30%,#d8efed 0 12%,transparent 13%),linear-gradient(145deg,#e9f2f7,#fff);display:grid;place-items:center;color:var(--blue);text-align:center;padding:30px}
+    .stage-visual{width:180px;height:180px;border:1px solid #abc6d8;border-radius:50%;display:grid;place-items:center;background:rgba(255,255,255,.72);font-weight:800}
+    section{padding:48px 0}.section-head{max-width:720px;margin-bottom:24px}.section-head p{color:var(--muted)}
+    .demo-grid{display:grid;grid-template-columns:minmax(280px,1fr) minmax(280px,1fr);gap:22px}.card{background:var(--paper);border:1px solid var(--line);border-radius:18px;padding:22px;box-shadow:0 14px 36px rgba(18,38,58,.06)}
+    .drop{border:2px dashed #91a9ba;border-radius:14px;min-height:250px;display:flex;align-items:center;justify-content:center;text-align:center;cursor:pointer;background:#fbfdfe;padding:16px}.drop.drag{background:#edf8f7;border-color:var(--teal)}#preview{display:none;width:100%;max-height:280px;object-fit:contain;border-radius:10px}
+    .upload-caption{color:var(--muted);font-size:13px}.actions{display:flex;flex-wrap:wrap;gap:10px;margin-top:14px}button{border:0;border-radius:9px;padding:11px 15px;font-weight:800;cursor:pointer}button.primary{background:var(--blue);color:white}button.primary:hover{background:var(--blue-dark)}button.secondary{background:#e8eef4;color:var(--ink)}button:disabled{opacity:.55;cursor:not-allowed}
+    .meta{display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px;color:var(--muted);font-size:12px;border-bottom:1px solid var(--line);padding-bottom:12px;margin-bottom:16px}#result{display:none}.empty-result{min-height:230px;display:grid;align-content:center;color:var(--muted)}.prediction{font-size:32px;font-weight:850;color:var(--blue)}.prob-row{margin:12px 0}.prob-head{display:flex;justify-content:space-between;font-size:14px;margin-bottom:5px}.bar{height:9px;background:#edf2f7;border-radius:999px;overflow:hidden}.fill{height:100%;background:linear-gradient(90deg,var(--teal),var(--blue))}
+    #error{display:none;color:#7f1d1d;background:#fff0f0;border:1px solid #efcccc;padding:10px;border-radius:8px;margin-top:12px}#loader{display:none;margin:10px 0;color:var(--blue)}.spinner{display:inline-block;width:14px;height:14px;border:2px solid #b8d5ea;border-right-color:var(--blue);border-radius:50%;animation:spin .7s linear infinite;vertical-align:-2px;margin-right:8px}@keyframes spin{to{transform:rotate(360deg)}}@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}.spinner{animation:none}}
+    #keybox{display:none;margin-top:12px}.keyrow{display:flex;gap:8px}.keyrow input{flex:1;min-width:0;padding:10px;border:1px solid var(--line);border-radius:8px}#keystatus{color:var(--teal);font-size:13px;margin:8px 0 0}
+    .limitations{display:grid;grid-template-columns:1fr 1fr;gap:18px}.notice-box{background:var(--mist);border:1px solid var(--line);border-radius:14px;padding:18px}.notice-box p:last-child{margin-bottom:0}
+    .steps{display:grid;grid-template-columns:repeat(3,1fr);gap:18px}.step{border-top:3px solid var(--teal);padding-top:16px}.step-number{color:var(--teal);font-weight:850}
+    .publications{display:grid;grid-template-columns:repeat(2,1fr);gap:18px}.publication{background:white;border:1px solid var(--line);border-radius:14px;padding:20px}.publication a{font-weight:800;text-decoration:none}.publication a:hover{text-decoration:underline}.publication-meta{display:block;color:var(--muted);font-size:13px;margin:8px 0}.publication p{font-size:14px;margin-bottom:0;color:var(--muted)}
+    .collaboration{background:var(--ink);color:white;border-radius:20px;padding:32px}.collaboration p{color:#d8e4ec}.collaboration a{color:#fff}.collaboration .links{display:flex;flex-wrap:wrap;gap:10px}.button-link{display:inline-block;background:white;color:var(--ink)!important;text-decoration:none;border-radius:9px;padding:10px 14px;font-weight:800}
+    footer{padding:28px 0;color:var(--muted);font-size:13px}.footer-row{display:flex;justify-content:space-between;gap:20px}.footer-row a{font-weight:700}
+    @media(max-width:780px){.container{width:min(100% - 28px,1120px)}nav{height:auto;padding:14px 0}.navlinks{gap:12px}.navlinks a{font-size:13px}.hero{padding-top:36px}.hero-grid,.demo-grid,.limitations,.publications{grid-template-columns:1fr}.hero-art{min-height:220px}.steps{grid-template-columns:1fr}.footer-row{flex-direction:column}.actions button{flex:1}}
   </style>
 </head>
 <body>
-<header><span class="badge">RESEARCH USE ONLY</span><h1>Medical AI — Skeletal Maturation Classification</h1><p>Upload an image for prediction with ResNet-18. Model probabilities are uncalibrated indicators, not clinically validated confidence.</p></header>
-<main>
-<section class="card"><div id="drop" class="drop"><div id="prompt"><strong>Drop an image here</strong><br><br>or click to browse<br><small>PNG, JPG, JPEG · maximum 5 MiB</small></div><img id="preview" alt="Uploaded preview"></div>
-<input id="file" type="file" accept="image/png,image/jpeg,.png,.jpg,.jpeg" hidden><div class="actions"><button id="predict" class="primary" type="button" disabled>Run Prediction</button><button id="synthetic" class="secondary" type="button">Use Synthetic Sample</button><button id="reset" class="secondary" type="button">Reset</button></div>
-<div id="keybox"><div class="keyrow"><input id="apikey" type="password" autocomplete="off" placeholder="Authorized API key"><button id="savekey" class="secondary" type="button">Use Key</button></div></div><p id="keystatus" role="status" aria-live="polite"></p><div id="loader" class="loader" role="status" aria-live="polite"><span class="spinner" aria-hidden="true"></span>Running inference…</div><div id="error" role="alert" aria-live="assertive"></div></section>
-<section class="card"><div class="meta"><span id="model">ResNet-18</span><span id="version">fold_1</span><span id="mode">mode unavailable</span></div><div id="result" aria-live="polite"><div>Predicted skeletal maturation class</div><div id="prediction" class="prediction"></div><div id="confidence"></div><div id="bars"></div><div id="time"></div></div></section>
-</main>
-<footer><strong>Research-use only.</strong> Not for diagnosis or patient care.<br><a href="https://github.com/omidhm/azure-medical-ai-api" target="_blank" rel="noopener">GitHub repository</a><a href="/docs" target="_blank">Swagger API</a></footer>
+  <div class="topbar"></div>
+  <header class="container">
+    <nav aria-label="Primary navigation">
+      <a class="brand" href="#">SOS Research</a>
+      <div class="navlinks"><a href="#demonstration">Demo</a><a href="#how-it-works">Method</a><a href="#publications">Publications</a></div>
+    </nav>
+  </header>
+  <main>
+    <section class="hero">
+      <div class="container hero-grid">
+        <div>
+          <div class="eyebrow">Skeletal imaging research</div>
+          <h1>SOS maturation staging</h1>
+          <p class="hero-copy">A research prototype for spheno-occipital synchondrosis (SOS) maturation assessment from medical images, showing five class scores from a configured imaging model.</p>
+          <div class="research-notice"><strong>Research use only.</strong> This application is not for diagnosis, clinical interpretation, or patient care.</div>
+        </div>
+        <div class="hero-art" aria-label="Conceptual skeletal maturity assessment graphic">
+          <div class="stage-visual">Five-stage<br>SOS model</div>
+        </div>
+      </div>
+    </section>
+
+    <section id="demonstration" aria-labelledby="demo-heading">
+      <div class="container">
+        <div class="section-head"><div class="eyebrow">Interactive prototype</div><h2 id="demo-heading">Explore a model prediction</h2><p>Use the synthetic sample for public demonstration. Uploaded-image inference is protected and is intended for authorized research use only.</p></div>
+        <div class="demo-grid">
+          <div class="card">
+            <label for="file" class="upload-caption"><strong>Input image</strong></label>
+            <div id="drop" class="drop" role="button" tabindex="0" aria-label="Select or drop a PNG, JPG, or JPEG image">
+              <div id="prompt"><strong>Drop an image here</strong><br><span>or click to browse</span><br><small>PNG, JPG, JPEG · maximum 5 MiB</small></div>
+              <img id="preview" alt="Preview of the selected image">
+            </div>
+            <input id="file" type="file" accept="image/png,image/jpeg,.png,.jpg,.jpeg" hidden>
+            <div class="actions"><button id="predict" class="primary" type="button" disabled>Run Prediction</button><button id="synthetic" class="secondary" type="button">Use Synthetic Sample</button><button id="reset" class="secondary" type="button">Reset</button></div>
+            <div id="keybox"><div class="keyrow"><input id="apikey" type="password" autocomplete="off" aria-label="Authorized API key" placeholder="Authorized API key"><button id="savekey" class="secondary" type="button">Use Key</button></div></div>
+            <p id="keystatus" role="status" aria-live="polite"></p>
+            <div id="loader" role="status" aria-live="polite"><span class="spinner" aria-hidden="true"></span>Running inference…</div>
+            <div id="error" role="alert" aria-live="assertive"></div>
+          </div>
+          <div class="card">
+            <div class="meta"><span id="model">ResNet-18</span><span>SOS research model</span><span id="mode">mode unavailable</span></div>
+            <div id="empty" class="empty-result"><strong>Prediction output</strong><span>Run the synthetic sample or an authorized upload to see class scores.</span></div>
+            <div id="result" aria-live="polite"><div>Predicted SOS maturation class</div><div id="prediction" class="prediction"></div><div id="confidence"></div><div id="bars"></div><div id="time"></div></div>
+          </div>
+        </div>
+        <div class="limitations" style="margin-top:18px">
+          <div class="notice-box"><h3>Model output, not clinical confidence</h3><p>Scores are softmax model probabilities from the configured classifier. They are not calibrated clinical confidence, a diagnosis, or a substitute for expert interpretation.</p></div>
+          <div class="notice-box"><h3>Unsupported or unrelated images</h3><p>The demo is intended for SOS/CBCT-related images prepared in the project’s 224×224 RGB pipeline. There is no validated out-of-distribution or image-quality detector: an unrelated or unsupported image may still receive one of the five SOS class predictions.</p></div>
+        </div>
+      </div>
+    </section>
+
+    <section id="how-it-works" aria-labelledby="method-heading">
+      <div class="container">
+        <div class="section-head"><div class="eyebrow">How it works</div><h2 id="method-heading">From image to five class scores</h2><p>The application preserves the existing API and model-loading behavior.</p></div>
+        <div class="steps">
+          <article class="step"><span class="step-number">01</span><h3>Prepare the input</h3><p>PNG, JPG, or JPEG images are resized to 224×224 pixels and converted to an RGB tensor. The project documents no normalization step.</p></article>
+          <article class="step"><span class="step-number">02</span><h3>Run configured inference</h3><p>The configured PyTorch model produces five logits for the class labels 1 through 5. A softmax transformation converts those logits to scores that sum to one.</p></article>
+          <article class="step"><span class="step-number">03</span><h3>Present model output</h3><p>The page shows the highest-scoring class and all class scores. Internal metadata remains available through <a href="/model-info">/model-info</a>; it is not represented as clinical validation.</p></article>
+        </div>
+      </div>
+    </section>
+
+    <section id="publications" aria-labelledby="publications-heading">
+      <div class="container">
+        <div class="section-head"><div class="eyebrow">Selected research</div><h2 id="publications-heading">SOS-specific publications</h2><p>These sources describe related SOS staging research. They do not establish that the deployed demo is the same model or has the reported study performance.</p></div>
+        <div class="publications">
+          <article class="publication"><a href="https://doi.org/10.1111/ocr.70018" target="_blank" rel="noopener">An Artificial Intelligence System for Staging the Spheno-Occipital Synchondrosis</a><span class="publication-meta">Orthodontics &amp; Craniofacial Research · 2025</span><p>Reports deep-learning approaches for automated SOS fusion-stage classification from CBCT images.</p></article>
+          <article class="publication"><a href="https://doi.org/10.23919/eusipco63237.2025.11226660" target="_blank" rel="noopener">Automated Staging of Spheno-Occipital Synchondrosis Fusion via Landmark-Guided Knowledge Distillation</a><span class="publication-meta">EUSIPCO 2025 · IEEE proceedings</span><p>Examines landmark-guided knowledge distillation for SOS fusion staging in a conference proceedings setting.</p></article>
+          <article class="publication"><a href="https://openaccess.thecvf.com/content/CVPR2025W/WiCV/papers/Milani_Knowledge_Distillation_Approach_for_SOS_Fusion_Staging_Towards_Fully_Automated_CVPRW_2025_paper.pdf" target="_blank" rel="noopener">Knowledge Distillation Approach for SOS Fusion Staging: Towards Fully Automated Skeletal Maturity Assessment</a><span class="publication-meta">CVPR 2025 Workshop on Women in Computer Vision (WiCV) · Open access</span><p>Describes a knowledge-distillation approach to SOS fusion staging and related automated skeletal-maturity assessment.</p></article>
+          <article class="publication"><a href="https://arxiv.org/abs/2604.10945" target="_blank" rel="noopener">Progressive Deep Learning for Automated Spheno-Occipital Synchondrosis Maturation Assessment</a><span class="publication-meta">arXiv preprint · 2026</span><p>Presents a progressive representation-learning approach for fine-grained SOS maturation assessment; it is a preprint, not a deployed-system description.</p></article>
+        </div>
+      </div>
+    </section>
+
+    <section aria-labelledby="collaboration-heading">
+      <div class="container collaboration">
+        <div class="eyebrow" style="color:#8ed0cc">Research resources</div>
+        <h2 id="collaboration-heading" style="margin-bottom:10px">Review the project and API</h2>
+        <p>Explore the source code, model integration documentation, and interactive API contract. No institutional endorsement or clinical approval is implied.</p>
+        <div class="links"><a class="button-link" href="https://github.com/omidhm/azure-medical-ai-api" target="_blank" rel="noopener">GitHub repository</a><a class="button-link" href="/docs">API documentation</a></div>
+      </div>
+    </section>
+  </main>
+  <footer><div class="container footer-row"><span><strong>Research use only.</strong> Not for diagnosis or patient care.</span><span><a href="/model-info">Model metadata</a> · <a href="/docs">Swagger API</a></span></div></footer>
 <script>
 const drop=document.querySelector('#drop');
 const fileInput=document.querySelector('#file');
@@ -41,6 +129,7 @@ const keyStatus=document.querySelector('#keystatus');
 const error=document.querySelector('#error');
 const loader=document.querySelector('#loader');
 const result=document.querySelector('#result');
+const empty=document.querySelector('#empty');
 let selectedFile=null;
 let selectedType='';
 let previewUrl='';
@@ -62,7 +151,6 @@ async function init(){
     if(!response.ok)throw new Error(`Model metadata request failed (HTTP ${response.status}).`);
     const metadata=await response.json();
     document.querySelector('#model').textContent=metadata.model_name||'Model';
-    document.querySelector('#version').textContent=metadata.model_version||'';
     document.querySelector('#mode').textContent=metadata.demo?'demo mode':'trained mode';
   }catch{
     document.querySelector('#mode').textContent='mode unavailable';
@@ -112,9 +200,16 @@ function showFile(imageFile){
   prompt.style.display='none';
   predictButton.disabled=false;
   result.style.display='none';
+  empty.style.display='grid';
 }
 
 drop.addEventListener('click',()=>fileInput.click());
+drop.addEventListener('keydown',event=>{
+  if(event.key==='Enter'||event.key===' '){
+    event.preventDefault();
+    fileInput.click();
+  }
+});
 fileInput.addEventListener('change',event=>showFile(event.target.files[0]));
 ['dragenter','dragover'].forEach(name=>drop.addEventListener(name,event=>{
   event.preventDefault();
@@ -160,6 +255,7 @@ resetButton.addEventListener('click',()=>{
   predictButton.disabled=true;
   loader.style.display='none';
   result.style.display='none';
+  empty.style.display='grid';
   clearError();
 });
 
@@ -176,7 +272,7 @@ function renderPrediction(data){
     throw new Error('Prediction service returned incomplete results. Please try again.');
   }
   document.querySelector('#prediction').textContent=data.predicted_class;
-  document.querySelector('#confidence').textContent='Model probability: '+(Number(data.confidence)*100).toFixed(2)+'%';
+  document.querySelector('#confidence').textContent='Highest model score: '+(Number(data.confidence)*100).toFixed(2)+'%';
   const bars=document.querySelector('#bars');
   bars.replaceChildren();
   probabilities.forEach(([label,probability])=>{
@@ -202,6 +298,7 @@ function renderPrediction(data){
   });
   document.querySelector('#time').textContent='Inference time: '+Number(data.inference_time_ms).toFixed(2)+' ms';
   document.querySelector('#mode').textContent=data.demo?'demo mode':'trained mode';
+  empty.style.display='none';
   result.style.display='block';
 }
 
@@ -209,6 +306,7 @@ async function runSynthetic(){
   clearError();
   loader.style.display='block';
   result.style.display='none';
+  empty.style.display='none';
   predictButton.disabled=true;
   try{
     const response=await fetch('/predict/synthetic',{method:'POST'});
@@ -216,6 +314,7 @@ async function runSynthetic(){
     if(!response.ok)throw new Error(data.detail||`Synthetic prediction failed (HTTP ${response.status}).`);
     renderPrediction(data);
   }catch(error){
+    empty.style.display='grid';
     showError(error instanceof TypeError
       ?'Unable to reach the prediction service.'
       :error.message||'Synthetic prediction failed.');
@@ -241,6 +340,7 @@ async function runPrediction(){
   predictButton.disabled=true;
   loader.style.display='block';
   result.style.display='none';
+  empty.style.display='none';
   const formData=new FormData();
   formData.append('file',new File([selectedFile],selectedFile.name,{type:selectedType}));
 
@@ -261,43 +361,9 @@ async function runPrediction(){
       if(response.status===429)throw new Error('Prediction rate limit reached. Wait before trying again.');
       throw new Error(data.detail||`Prediction failed (HTTP ${response.status}).`);
     }
-    const probabilities=Object.entries(data.probabilities||{});
-    if(!probabilities.length
-      ||probabilities.some(([,probability])=>!Number.isFinite(Number(probability)))
-      ||!Number.isFinite(Number(data.confidence))
-      ||!Number.isFinite(Number(data.inference_time_ms))){
-      throw new Error('Prediction service returned incomplete results. Please try again.');
-    }
-
-    document.querySelector('#prediction').textContent=data.predicted_class;
-    document.querySelector('#confidence').textContent='Model probability: '+(Number(data.confidence)*100).toFixed(2)+'%';
-    const bars=document.querySelector('#bars');
-    bars.replaceChildren();
-    probabilities.forEach(([label,probability])=>{
-      const percent=Number(probability)*100;
-      if(!Number.isFinite(percent))return;
-      const row=document.createElement('div');
-      const head=document.createElement('div');
-      const labelText=document.createElement('span');
-      const valueText=document.createElement('span');
-      const track=document.createElement('div');
-      const fill=document.createElement('div');
-      row.className='prob-row';
-      head.className='prob-head';
-      labelText.textContent='Class '+label;
-      valueText.textContent=percent.toFixed(2)+'%';
-      track.className='bar';
-      fill.className='fill';
-      fill.style.width=Math.max(0,Math.min(100,percent))+'%';
-      head.append(labelText,valueText);
-      track.append(fill);
-      row.append(head,track);
-      bars.append(row);
-    });
-    document.querySelector('#time').textContent='Inference time: '+Number(data.inference_time_ms).toFixed(2)+' ms';
-    document.querySelector('#mode').textContent=data.demo?'demo mode':'trained mode';
-    result.style.display='block';
+    renderPrediction(data);
   }catch(error){
+    empty.style.display='grid';
     showError(error instanceof TypeError
       ?'Unable to reach the prediction service. Check your connection and try again.'
       :error.message||'Prediction failed. Please try again.');
