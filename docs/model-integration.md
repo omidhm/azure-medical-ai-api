@@ -47,7 +47,7 @@ The existing deployment is already running; do not recreate or provision its res
 
 Local Azure CLI and device-code authentication returned `AADSTS53003`. Use Azure Portal Cloud Shell when institutionally permitted; select and verify the Azure for Students subscription every time the Cloud Shell session restarts. Do not retry blocked local authentication or bypass Conditional Access.
 
-For future updates to this existing deployment, use the detailed operator runbook maintained in the private `omidhm/reusable-ai-deployment` repository (authenticated access required). Do not run `scripts/provision-model-storage.sh`, create another storage account/identity, grant your personal account Blob data access, use storage account keys, or change ingress before all checks pass. The runbook covers immutable GHCR tags, production/test quota Blobs, scoped permissions, the Cloud Shell sequence, and Express-environment Portal Stop/Start.
+For future updates to this existing deployment, use the repository's [Azure release workflow](./azure-release.md) for the preflight, immutable image update, model-artifact update, health checks, and rollback. The detailed operator runbook is maintained in the private `omidhm/reusable-ai-deployment` repository (authenticated access required). Do not run `scripts/provision-model-storage.sh`, create another storage account/identity, grant your personal account Blob data access, use storage account keys, or change ingress before all checks pass. The runbook covers immutable GHCR tags, production/test quota Blobs, scoped permissions, the Cloud Shell sequence, and Express-environment Portal Stop/Start.
 
 ## New project provisioning
 

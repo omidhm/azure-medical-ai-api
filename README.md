@@ -17,6 +17,7 @@ An end-to-end medical image classification deployment framework built with PyTor
 | Use this project with a coding agent | [**MASTER_PROMPT.md**](./MASTER_PROMPT.md) |
 | Run the trained ResNet-18 app locally | [**Run the working local demo**](#run-the-working-local-demo) |
 | Review model and Azure deployment documentation | [Model integration](./docs/model-integration.md) |
+| Release the existing Azure app safely | [Azure release workflow](./docs/azure-release.md) |
 | Check security and privacy requirements | [Security documentation](./docs/security.md) |
 
 ## Run the working local demo
@@ -166,7 +167,7 @@ The public image intentionally starts in demo mode. A trained Azure deployment m
 
 ## CI/CD and Azure
 
-GitHub Actions runs tests and builds/publishes the public GHCR image under both `:main` and the full commit SHA. It has no Azure deployment job; even documentation-only pushes can build an image, but do not change the running app. For documentation-only commits where no checks are required, `[skip ci]` avoids an unnecessary image build; never use it for code changes or required checks. Azure changes are separate, explicitly approved operations. The existing app uses 0.5 vCPU, 1 GiB RAM, min 0, max 1, North Central US. The detailed operator runbook is maintained in the private `omidhm/reusable-ai-deployment` repository (authenticated access required); see [Model Integration](./docs/model-integration.md) for the public project's verified configuration. Do not rerun deployment or provisioning scripts merely to inspect the working app.
+GitHub Actions runs tests, validates shell scripts, rejects private artifacts, builds the Docker image, and publishes the public GHCR image under both `:main` and the full merge commit SHA. It has no automatic Azure deployment job: deployment remains an explicit, authorized Cloud Shell action. After a successful merge to `main`, use the documented [Azure release workflow](./docs/azure-release.md) and `scripts/release-existing-app.sh` with the exact 40-character merge SHA. The tool performs the preflight, image-only update, protected-configuration comparison, revision wait, health check, public-page check, and rollback on failed verification. Do not deploy the mutable `:main` tag, a feature-branch image, or the legacy provisioning script. For documentation-only commits where no checks are required, `[skip ci]` avoids an unnecessary image build; never use it for code changes or required checks. The existing app uses 0.5 vCPU, 1 GiB RAM, min 0, max 1, North Central US. The detailed operator runbook is maintained in the private `omidhm/reusable-ai-deployment` repository (authenticated access required); see [Model Integration](./docs/model-integration.md) for the public project's verified configuration.
 
 Private trained weights are never committed to this repository or baked into the public Docker image. Authorized Azure transfer is documented separately.
 See [Model Integration](docs/model-integration.md) for private Blob storage and managed-identity configuration.
