@@ -96,7 +96,20 @@ def test_health_and_root():
     with TestClient(app) as client:
         assert client.get("/health").json()["demo"] is True
         assert client.get("/").status_code == 200
-        assert "Medical AI" in client.get("/").text
+        assert "SOS Research" in client.get("/").text
+
+
+def test_research_ui_removes_internal_fold_label_and_documents_limitations():
+    with TestClient(app) as client:
+        html = client.get("/").text
+        assert "fold_1" not in html
+        assert "SOS research model" in html
+        assert "Research use only" in html
+        assert "not calibrated clinical confidence" in html
+        assert "unsupported or unrelated" in html.lower()
+        assert "CVPR 2025 Workshop" in html
+        assert "10.1111/ocr.70018" in html
+        assert "10.23919/eusipco63237.2025.11226660" in html
 
 
 def test_model_info():
