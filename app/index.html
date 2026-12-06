@@ -317,11 +317,11 @@ function restoreExample(){
   const source=document.querySelector('#intro img').src;
   const bytes=Uint8Array.from(atob(source.split(',')[1]),character=>character.charCodeAt(0));
   showFile(new File([bytes],'educational-stage1.png',{type:'image/png'}));
-  document.querySelector('#result-label').textContent='Illustrative example—not a live model prediction';
-  document.querySelector('#prediction').textContent='Stage1';
-  document.querySelector('#confidence').textContent='Supplied Stage1 educational label—not verified model output. Illustrative scores only.';
+  document.querySelector('#result-label').textContent='Saved model results reported by the project owner—not a live prediction';
+  document.querySelector('#prediction').textContent='Stage 2';
+  document.querySelector('#confidence').textContent='Highest model probability: 31.28%. The supplied teaching label is Stage 1; the reported model result differs. Not clinical confidence.';
   document.querySelector('#time').textContent='';
-  renderScores([['1',0.78],['2',0.10],['3',0.09],['4',0.01],['5',0.02]]);
+  renderScores([['1',0.16],['2',0.3128],['3',0.2197],['4',0.1441],['5',0.1634]]);
   document.querySelector('#prediction').style.fontSize='';
   empty.style.display='none';
   result.style.display='block';
