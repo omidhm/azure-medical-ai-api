@@ -175,3 +175,5 @@ The helper scripts are not the procedure used to verify the current live deploym
 ## Adapting the framework
 
 See [Model Integration](docs/model-integration.md) for a configurable preprocessing/model interface.
+
+The page opens with the embedded educational Stage1 image and explicitly illustrative scores (78%, 10%, 9%, 1%, 2%), not a live prediction or verified label. No inference request is made for this example. Extra information shows the same scores. Replacing the image clears these results; authorized Run Prediction uses the protected API. Reset restores the example and clears the key. The introduction appears on every refresh.
